@@ -373,6 +373,19 @@
     return pyDumps({ taxRatePercent: taxRate, properties: clean }, true) + "\n";
   }
 
+  function propertyNames(data) {
+    const s = new Set();
+    for (const p of (data && data.properties) || []) if (p && p.name) s.add(p.name);
+    for (const key of ["expenses", "income", "deposits", "leases", "trips"]) {
+      for (const r of (data && data[key]) || []) if (r && r.property) s.add(r.property);
+    }
+    return [...s].sort();
+  }
+  function propertiesMissingDetails(data) {
+    const known = new Set(((data && data.properties) || []).map((p) => p.name).filter(Boolean));
+    return propertyNames(data).filter((n) => !known.has(n));
+  }
+
   /* ---------------------------------------------------------------- deposits / leases / mileage tables */
   function cell(kind, raw, where) {
     raw = strip(raw);
@@ -1732,7 +1745,7 @@
     rentRoll, cashFlowByMonth, cashOnCash, cashOnCashAll, describe, receiptPathFor,
     GitHubLedger, fetchTransport, bytesToB64, b64ToBytes, parseReceipt, findAmounts, findDate,
     DEFAULT_TAX_RATE, DEFAULT_LAND_PERCENT, DEPRECIATION_YEARS, PROP13_CAP, SCHEDULE_E_LINES, SCHEDULE_E_NOTE,
-    cleanProperty, depreciableBasis, depreciationForYear, propertyTaxForYear, propertyEstimates,
+    cleanProperty, propertyNames, propertiesMissingDetails, depreciableBasis, depreciationForYear, propertyTaxForYear, propertyEstimates,
     scheduleE, taxPropertyNames, taxSafe, taxCsv, taxPackageFiles, taxReceiptPlan, buildPdf, scheduleEPdf,
     scheduleEWorkbook, zipEntries, buildTaxPackage, mergeRows, readWorkbookRows, importWorkbook,
     excelCellValue, backupEntries,

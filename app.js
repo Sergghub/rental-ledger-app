@@ -78,8 +78,8 @@
     try {
       S.data = await S.ledger.load();
       S.status = "ready"; S.error = null; S.errorKind = "";
-      const props = S.data.properties.map((p) => p.name);
-      if (S.prop && !props.includes(S.prop)) S.prop = "";
+      const names = RL.propertyNames(S.data);
+      if (S.prop && !names.includes(S.prop)) S.prop = "";
     } catch (e) {
       S.status = "error"; S.error = e.message; S.errorKind = e.kind || "error";
     }
@@ -115,10 +115,15 @@
   const clone = () => JSON.parse(JSON.stringify({ ...S.data, rules: undefined }));
 
   /* ---------------------------------------------------------------- helpers */
-  const props = () => (S.data ? S.data.properties.map((p) => p.name) : []);
+  const props = () => (S.data ? RL.propertyNames(S.data) : []);
   const defaultProp = () => S.cfg.defaultProperty && props().includes(S.cfg.defaultProperty) ? S.cfg.defaultProperty : (props()[0] || "");
   const options = (arr, sel) => arr.map((v) => `<option value="${esc(v)}"${v === sel ? " selected" : ""}>${esc(v)}</option>`).join("");
-  const propOptions = (sel) => `<option value=""${!sel ? " selected" : ""}>— No property —</option>` + options(props(), sel);
+  const propOptions = (sel) => {
+    const list = props().slice();
+    if (sel && !list.includes(sel)) list.push(sel);
+    list.sort();
+    return `<option value=""${!sel ? " selected" : ""}>— No property —</option>` + options(list, sel);
+  };
   const money = (v, cls) => `<span class="${cls || ""}">${fmt.format(v)}</span>`;
   function years() {
     const ys = new Set([new Date().getFullYear()]);
@@ -134,6 +139,15 @@
   function checksCount() {
     if (!S.data) return 0;
     return RL.findDuplicates(S.data).length + RL.missingProperty(S.data).length + RL.depositCandidates(S.data).length;
+  }
+  function missingPropsBanner() {
+    const missing = S.data ? RL.propertiesMissingDetails(S.data) : [];
+    if (!missing.length) return "";
+    const buttons = missing.map((n) => `<button class="linkbtn" data-action="add-missing-property" data-name="${esc(n)}">Add ${esc(n)}</button>`).join(" · ");
+    const who = missing.length === 1
+      ? `<b>${esc(missing[0])}</b> appears in your ledger but isn't in your property list yet.`
+      : `${missing.length} properties appear in your ledger but aren't in your property list yet (${esc(missing.join(", "))}).`;
+    return `<div class="banner">${who} Add ${missing.length === 1 ? "it" : "them"} on the Properties page to unlock depreciation, cash-on-cash and estimates. ${buttons}</div>`;
   }
   function filters(withProp) {
     return `<div class="filters"><select data-change="year" aria-label="Year">${years().map((y) => `<option${y === S.year ? " selected" : ""}>${y}</option>`).join("")}</select>
@@ -217,6 +231,7 @@
     const bmax = Math.max(1, ...exp.map((e) => e[1]));
     return `${filters(true)}
       ${n ? `<button class="banner" style="width:100%;text-align:left;border:none;font:inherit;color:inherit" data-action="goto" data-tab="checks">⚠️ <b>${n} thing${n === 1 ? "" : "s"} to check</b> — possible duplicates, missing property, or deposits recorded as income. Tap to review.</button>` : ""}
+      ${missingPropsBanner()}
       <div class="kpis">
         <div class="kpi"><div class="l">Income</div><div class="v pos">${fmt.format(p.totalIncome)}</div></div>
         <div class="kpi"><div class="l">Expenses</div><div class="v neg">${fmt.format(p.totalExpenses)}</div></div>
@@ -337,6 +352,8 @@
       ${dups.length ? dups.map((g) => `<div class="list">${g.rows.map((r) => row(r, g.kind)).join("")}</div>`).join("") : `<p class="muted">None found.</p>`}
       <div class="group">No property (${miss.length})</div>
       ${miss.length ? `<div class="list">${miss.map((r) => row(r, r.kind)).join("")}</div>` : `<p class="muted">Every row has a property.</p>`}
+      ${(() => { const missing = RL.propertiesMissingDetails(S.data); return missing.length ? `<div class="group">Used in the ledger, not yet in your property list (${missing.length})</div>
+      <div class="list">${missing.map((n) => `<div class="item"><div class="main"><div class="t">${esc(n)}</div><div class="s">Add it to unlock depreciation and cash-on-cash</div></div><button class="btn small" data-action="add-missing-property" data-name="${esc(n)}">Add</button></div>`).join("")}</div>` : ""; })()}
       <div class="group">Income that looks like a security deposit (${cands.length})</div>
       ${cands.length ? `<div class="list">${cands.map((r) => `<div class="item"><div class="main"><div class="t">${esc(r.type)} · ${fmt.format(r.amount)}</div><div class="s">${esc([r.date, r.property, r.notes].join(" · "))}</div></div><button class="btn small" data-action="convert-deposit" data-id="${esc(r.id)}">Move to deposits</button></div>`).join("")}</div>` : `<p class="muted">None.</p>`}`;
   }
@@ -366,6 +383,7 @@
     const e = RL.propertyEstimates(S.data, year);
     const rows = S.data.properties;
     return `${back()}
+      ${missingPropsBanner()}
       <p class="muted">Purchase price and date drive the 27.5-year mid-month depreciation estimate and a San Diego (Prop 13) property-tax estimate. Cash invested is used for cash-on-cash return. Entries keep their property name if you rename or delete a property.</p>
       <div class="card"><h2>County tax rate</h2>
         <label class="f">Rate % (e.g. 1.17 for San Diego)<input id="tax-rate" inputmode="decimal" value="${esc(S.data.taxRatePercent)}"></label>
@@ -981,8 +999,10 @@
       const bytes = new Uint8Array(await file.arrayBuffer());
       const replace = !!($("replace-mode") && $("replace-mode").checked);
       const res = await RL.importWorkbook(S.data, bytes, replace, ExcelJS);
+      const missing = RL.propertiesMissingDetails(res.next);
       const msg = `From Excel: ${res.added} added, ${res.updated} updated` + (replace ? `, ${res.removed} removed` : "")
-        + (res.skipped ? `, ${res.skipped} row${res.skipped > 1 ? "s" : ""} skipped (missing date/amount or unknown type)` : "") + ".";
+        + (res.skipped ? `, ${res.skipped} row${res.skipped > 1 ? "s" : ""} skipped (missing date/amount or unknown type)` : "") + "."
+        + (missing.length ? ` ${missing.join(", ")} appear in the workbook but aren't in your property list yet. Add ${missing.length === 1 ? "it" : "them"} on the Properties page (nothing was added automatically).` : "");
       if (!(res.added + res.updated + res.removed)) { if (result) result.textContent = msg; toast(msg); return; }
       if (!confirm(msg + "\n\nSave these changes to GitHub?")) { if (result) result.textContent = "Upload cancelled."; return; }
       if (await commit(res.next, [], "Ledger updated from Excel")) {
@@ -1212,6 +1232,12 @@
     else if (a === "scan-trigger") $("scan-file-input") && $("scan-file-input").click();
     else if (a === "scan-remove") { scanItems.splice(Number(el.dataset.idx), 1); render(); }
     else if (a === "scan-save") saveScanItems();
+    else if (a === "add-missing-property") {
+      S.tab = "properties"; S.page = "";
+      window.scrollTo(0, 0);
+      render();
+      propertyForm({ name: el.dataset.name || "" });
+    }
   });
   document.addEventListener("change", (e) => {
     const t = e.target;
