@@ -1,9 +1,9 @@
-/* Rental Ledger for iPhone: a home-screen web app. Reads and writes your private GitHub repository
-   directly (same files as the desktop app). The access token stays on this phone only. */
+/* Rental Ledger web app (phone and desktop browsers). Reads and writes your private GitHub
+   repository directly — the same files as the desktop app. The access token stays on this device only. */
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "1.0.0";
+  const APP_VERSION = "2.0.0";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
   const TESSERACT_SRI = "sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F";
@@ -13,6 +13,42 @@
   const today = () => RL.localISODate();
   const $ = (id) => document.getElementById(id);
   const val = (id) => (($(id) || {}).value || "").trim();
+  const isWide = () => window.matchMedia("(min-width: 900px)").matches;
+  const MORE_TABS = new Set(["mileage", "deposits", "checks", "settings", "properties", "scan", "export"]);
+  const DESKTOP_NAV = [
+    ["home", "🏠", "Home"], ["activity", "🧾", "Activity"], ["add", "+", "Add"], ["rent", "🗓️", "Rent roll"],
+    ["---", "", "Records"],
+    ["properties", "🏘️", "Properties"], ["deposits", "🔐", "Deposits"], ["mileage", "🚗", "Mileage & office"],
+    ["scan", "📷", "Scan receipts"], ["checks", "✅", "Data checks"],
+    ["---2", "", "Files"],
+    ["export", "📦", "Export & tax"], ["settings", "⚙️", "Settings"],
+  ];
+  function loadScript(src) {
+    return new Promise((res, rej) => {
+      if ([...document.scripts].some((s) => (s.getAttribute("src") || "").split("?")[0] === src)) return res();
+      const el = document.createElement("script");
+      el.src = src;
+      el.onload = () => res();
+      el.onerror = () => rej(new Error("Couldn't load " + src + ". Check your connection and try again."));
+      document.head.appendChild(el);
+    });
+  }
+  async function loadExcelJS() { if (!window.ExcelJS) await loadScript("exceljs.min.js"); return window.ExcelJS; }
+  async function loadJSZip() { if (!window.JSZip) await loadScript("jszip.min.js"); return window.JSZip; }
+  async function loadPdfjs() {
+    if (!window.pdfjsLib) {
+      await loadScript("pdf.min.js");
+      window.pdfjsLib.GlobalWorkerOptions.workerSrc = "pdf.worker.min.js";
+    }
+    return window.pdfjsLib;
+  }
+  function downloadBytes(name, bytes, type) {
+    const url = URL.createObjectURL(new Blob([bytes], { type: type || "application/octet-stream" }));
+    const a = document.createElement("a"); a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+  const isPdfFile = (f) => f && (f.type === "application/pdf" || /\.pdf$/i.test(f.name || ""));
+
 
   function loadCfg() {
     let c = {};
@@ -33,7 +69,7 @@
   async function connect() {
     const token = getToken();
     if (!token) { S.status = "setup"; render(); return; }
-    S.ledger = new RL.GitHubLedger({ ...S.cfg, token, device: "iPhone" }, transport());
+    S.ledger = new RL.GitHubLedger({ ...S.cfg, token, device: "web app" }, transport());
     await reload();
   }
   async function reload(quiet) {
@@ -108,7 +144,7 @@
   function setupView() {
     return `<div class="card">
       <h2>Connect to your ledger</h2>
-      <p class="muted">Rental Ledger keeps your books in your <b>private</b> GitHub repository, the same one the desktop app uses. Paste the access token you made for this phone. It's saved only on this iPhone and is sent only to GitHub.</p>
+      <p class="muted">Rental Ledger keeps your books in your <b>private</b> GitHub repository, the same one the desktop app uses. Paste the access token you made for this app. It's saved only in this browser and is sent only to GitHub.</p>
       <label class="f">GitHub owner<input id="cfg-owner" autocapitalize="off" autocorrect="off" value="${esc(S.cfg.owner)}"></label>
       <label class="f">Data repository (private)<input id="cfg-repo" autocapitalize="off" autocorrect="off" value="${esc(S.cfg.repo)}"></label>
       <label class="f">Access token<input id="cfg-token" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="github_pat_…"></label>
@@ -121,7 +157,7 @@
     if (S.status === "error") {
       return `<div class="banner bad"><b>${S.errorKind === "offline" ? "You're offline" : "Can't open the ledger"}</b><br>${esc(S.error)}</div>
         <button class="btn" data-action="reload">Try again</button>
-        ${["auth", "notfound", "public"].includes(S.errorKind) ? `<button class="btn secondary" data-action="goto" data-tab="more" data-page="settings">Open Settings</button>` : ""}`;
+        ${["auth", "notfound", "public"].includes(S.errorKind) ? `<button class="btn secondary" data-action="goto" data-tab="settings">Open Settings</button>` : ""}`;
     }
     return "";
   }
@@ -162,6 +198,16 @@
       ${p.property ? `<p class="muted">Home office shows in the All properties view only.</p>` : ""}
     </div>`;
   }
+  function estimatesHTML() {
+    const e = RL.propertyEstimates(S.data, S.year, S.prop || null);
+    if (!e.rows.length) return "";
+    return `<div class="card"><h2>Estimates · ${S.year}</h2>
+      ${e.rows.map((r) => `<div class="r" style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px dashed var(--line);font-size:.92rem;gap:10px"><span>${esc(r.name)}<span class="note">27.5-year straight-line · mid-month convention</span></span><span>${fmt.format(r.depreciation)}</span></div>`).join("")}
+      <div class="r tot" style="display:flex;justify-content:space-between;font-weight:800;padding:6px 0"><span>Total estimated depreciation</span><span>${fmt.format(e.totalDepreciation)}</span></div>
+      <div class="r" style="display:flex;justify-content:space-between;padding:6px 0;font-size:.92rem"><span>Est. property tax (Prop 13, ${S.data.taxRatePercent}%)</span><span>${fmt.format(e.totalPropertyTax)}</span></div>
+      <p class="muted">These estimates are not booked as expenses until you record them (depreciation is included in the tax package's Schedule E line 18). Confirm final figures with your tax professional and county assessor.</p>
+    </div>`;
+  }
   function homeView() {
     const p = RL.pnl(S.data, S.year, S.prop || null);
     const flow = RL.cashFlowByMonth(S.data, S.year, S.prop || null);
@@ -170,18 +216,24 @@
     const exp = Object.entries(p.expensesByCategory).sort((a, b) => b[1] - a[1]);
     const bmax = Math.max(1, ...exp.map((e) => e[1]));
     return `${filters(true)}
-      ${n ? `<button class="banner" style="width:100%;text-align:left;border:none;font:inherit;color:inherit" data-action="goto" data-tab="more" data-page="checks">⚠️ <b>${n} thing${n === 1 ? "" : "s"} to check</b> — possible duplicates, missing property, or deposits recorded as income. Tap to review.</button>` : ""}
+      ${n ? `<button class="banner" style="width:100%;text-align:left;border:none;font:inherit;color:inherit" data-action="goto" data-tab="checks">⚠️ <b>${n} thing${n === 1 ? "" : "s"} to check</b> — possible duplicates, missing property, or deposits recorded as income. Tap to review.</button>` : ""}
       <div class="kpis">
         <div class="kpi"><div class="l">Income</div><div class="v pos">${fmt.format(p.totalIncome)}</div></div>
         <div class="kpi"><div class="l">Expenses</div><div class="v neg">${fmt.format(p.totalExpenses)}</div></div>
         <div class="kpi"><div class="l">Net (P&amp;L)</div><div class="v">${fmt.format(p.net)}</div></div>
-        <div class="kpi"><div class="l">Cash-on-cash</div><div class="v">${coc.cashOnCash == null ? `<span class="muted" style="font-size:.8rem">Add cash invested on desktop</span>` : coc.cashOnCash.toFixed(1) + "%"}</div></div>
+        <div class="kpi"><div class="l">Cash-on-cash</div><div class="v">${coc.cashOnCash == null ? `<span class="muted" style="font-size:.8rem">Add cash invested under Properties</span>` : coc.cashOnCash.toFixed(1) + "%"}</div></div>
       </div>
       <div class="card"><h2>Monthly cash flow · ${S.year}</h2>${chartSVG(flow)}
         <p class="muted">Cash only. Net cash flow ${fmt.format(coc.netCashFlow)}${coc.debtService ? ` after ${fmt.format(coc.debtService)} of mortgage payments` : ""}.</p></div>
-      <div class="card"><h2>P&amp;L · ${esc(S.prop || "All properties")} · ${S.year}</h2>${statementHTML(p)}</div>
-      ${exp.length ? `<div class="card"><h2>Expenses by category</h2><div class="bars">${exp.map(([k, v]) => `<div class="b"><span>${esc(k)}</span><span>${fmt.format(v)}</span><span class="track"><span class="fill" style="width:${(v / bmax * 100).toFixed(1)}%"></span></span></div>`).join("")}</div></div>` : ""}
-      <p class="muted" style="text-align:center">Depreciation, property-tax estimates and the tax package are on the desktop app.</p>`;
+      <div class="home-grid">
+        <div class="card"><h2>P&amp;L · ${esc(S.prop || "All properties")} · ${S.year}</h2>${statementHTML(p)}</div>
+        <div>${estimatesHTML()}
+          ${exp.length ? `<div class="card"><h2>Expenses by category</h2><div class="bars">${exp.map(([k, v]) => `<div class="b"><span>${esc(k)}</span><span>${fmt.format(v)}</span><span class="track"><span class="fill" style="width:${(v / bmax * 100).toFixed(1)}%"></span></span></div>`).join("")}</div></div>` : ""}
+        </div>
+      </div>
+      <div class="toolbar">
+        <button class="btn secondary" data-action="goto" data-tab="export">Tax package, Excel &amp; backup</button>
+      </div>`;
   }
 
   function activityView() {
@@ -208,7 +260,7 @@
     return `<input type="search" id="search" placeholder="Search vendor, notes, amount…" value="${esc(S.search)}" data-input="search" autocomplete="off">
       <div class="chips" style="margin-top:8px">${[["all", "All"], ["expense", "Expenses"], ["income", "Income"]].map(([k, l]) => `<button class="chip${S.kind === k ? " on" : ""}" data-action="kind" data-kind="${k}">${l}</button>`).join("")}</div>
       ${q ? `<p class="muted">${rows.length} match${rows.length === 1 ? "" : "es"} in all years.</p>` : filters(true)}
-      ${shown.length ? html : `<div class="center muted">Nothing here yet.</div>`}
+      ${shown.length ? activityTable(shown) + `<div class="phone-only">${html}</div>` : `<div class="center muted">Nothing here yet.</div>`}
       ${rows.length > shown.length ? `<p class="muted">Showing the newest 300. Search to narrow it down.</p>` : ""}`;
   }
 
@@ -235,14 +287,18 @@
     if (S.page === "settings") return settingsView();
     const n = checksCount();
     const item = (page, icon, t, s) => `<button class="item" data-action="goto" data-tab="more" data-page="${page}"><span style="font-size:1.4rem">${icon}</span><div class="main"><div class="t">${t}</div><div class="s">${s}</div></div><span class="muted">›</span></button>`;
+    const itemTab = (tab, icon, t, s) => `<button class="item" data-action="goto" data-tab="${tab}"><span style="font-size:1.4rem">${icon}</span><div class="main"><div class="t">${t}</div><div class="s">${s}</div></div><span class="muted">›</span></button>`;
     return `<div class="list" style="margin-top:12px">
-      ${item("mileage", "🚗", "Mileage log", "Trips and the IRS mileage deduction")}
-      ${item("deposits", "🔐", "Security deposits", "Held, refunded or kept")}
-      ${item("checks", "✅", `Data checks${n ? ` <span class="badge">${n}</span>` : ""}`, "Duplicates and missing property")}
-      ${item("settings", "⚙️", "Settings", "GitHub connection, token, default property")}
+      ${itemTab("properties", "🏘️", "Properties", "Purchase details, depreciation and mortgage")}
+      ${itemTab("mileage", "🚗", "Mileage &amp; home office", "Trips, IRS rates and the home-office deduction")}
+      ${itemTab("deposits", "🔐", "Security deposits", "Held, refunded or kept")}
+      ${itemTab("scan", "📷", "Scan receipts", "Photos or PDFs, reviewed before saving")}
+      ${itemTab("checks", "✅", `Data checks${n ? ` <span class="badge">${n}</span>` : ""}`, "Duplicates and missing property")}
+      ${itemTab("export", "📦", "Export &amp; tax package", "Tax package, Excel workbook, full backup")}
+      ${itemTab("settings", "⚙️", "Settings", "GitHub connection, token, default property")}
     </div>`;
   }
-  const back = () => `<button class="linkbtn" data-action="goto" data-tab="more" data-page="" style="padding-left:0">‹ More</button>`;
+  const back = () => isWide() ? "" : `<button class="linkbtn" data-action="goto" data-tab="more" style="padding-left:0">‹ More</button>`;
 
   function mileageView() {
     const m = RL.mileageSummary(S.data, S.year, S.prop || null);
@@ -254,7 +310,8 @@
       <button class="btn" data-action="new-trip">+ Log a trip</button>
       ${m.trips.length ? `<div class="list" style="margin-top:12px">${[...m.trips].reverse().map((t) => `<button class="item" data-action="edit-trip" data-id="${esc(t.id)}">
         <div class="main"><div class="t">${esc(t.purpose || "Trip")}</div><div class="s">${esc([t.date.slice(5), t.property, [t.from, t.to].filter(Boolean).join(" → "), `${t.totalMiles} mi${t.roundTrip ? " round trip" : ""}`].filter(Boolean).join(" · "))}</div></div>
-        <div class="amt">${t.deduction == null ? "set rate" : fmt.format(t.deduction)}</div></button>`).join("")}</div>` : `<p class="center muted">No trips in ${S.year}.</p>`}`;
+        <div class="amt">${t.deduction == null ? "set rate" : fmt.format(t.deduction)}</div></button>`).join("")}</div>` : `<p class="center muted">No trips in ${S.year}.</p>`}
+      ${homeOfficeHTML()}`;
   }
 
   function depositsView() {
@@ -263,7 +320,7 @@
     return `${back()}${filters(true)}
       <div class="kpis"><div class="kpi"><div class="l">Held now (liability)</div><div class="v">${fmt.format(RL.depositsHeld(S.data, S.prop || null))}</div></div>
       <div class="kpi"><div class="l">Kept in ${S.year} (income)</div><div class="v pos">${fmt.format(RL.depositsKeptInYear(S.data, S.year, S.prop || null))}</div></div></div>
-      ${cands.length ? `<div class="banner">${cands.length} income row${cands.length === 1 ? "" : "s"} mention "deposit". <button class="linkbtn" data-action="goto" data-tab="more" data-page="checks">Review</button></div>` : ""}
+      ${cands.length ? `<div class="banner">${cands.length} income row${cands.length === 1 ? "" : "s"} mention "deposit". <button class="linkbtn" data-action="goto" data-tab="checks">Review</button></div>` : ""}
       <button class="btn" data-action="new-deposit">+ Record a deposit</button>
       ${rows.length ? `<div class="list" style="margin-top:12px">${rows.map((d) => `<button class="item" data-action="edit-deposit" data-id="${esc(d.id)}">
         <div class="main"><div class="t">${esc(d.tenant || "Deposit")}</div><div class="s">${esc([d.received, d.property, d.status + (d.status === "partially kept" ? ` (${fmt.format(d.kept)} kept)` : ""), d.resolved ? "on " + d.resolved : ""].filter(Boolean).join(" · "))}</div></div>
@@ -291,17 +348,235 @@
         <label class="f">Owner<input id="cfg-owner" autocapitalize="off" autocorrect="off" value="${esc(S.cfg.owner)}"></label>
         <label class="f">Data repository (private)<input id="cfg-repo" autocapitalize="off" autocorrect="off" value="${esc(S.cfg.repo)}"></label>
         <label class="f">Branch (optional)<input id="cfg-branch" autocapitalize="off" autocorrect="off" placeholder="Leave blank" value="${esc(S.cfg.branch)}"></label>
-        <label class="f">Access token<input id="cfg-token" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${hasToken ? "Saved on this iPhone — leave blank to keep it" : "github_pat_…"}"></label>
+        <label class="f">Access token<input id="cfg-token" type="password" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" placeholder="${hasToken ? "Saved on this device — leave blank to keep it" : "github_pat_…"}"></label>
         <button class="btn" data-action="connect">Save &amp; reload</button>
-        ${hasToken ? `<button class="btn danger" data-action="forget-token">Remove the token from this iPhone</button>` : ""}
-        <p class="muted" style="margin-top:10px">The token is kept only in this iPhone's storage for this app and is sent only to api.github.com. It is never put in any repository.</p>
+        ${hasToken ? `<button class="btn danger" data-action="forget-token">Remove the token from this browser</button>` : ""}
+        <p class="muted" style="margin-top:10px">The token is kept only in this browser's storage for this app and is sent only to api.github.com. It is never put in any repository. Each browser (and your iPhone) needs the token pasted once — you can reuse the same token.</p>
       </div>
       <div class="card"><h2>New entries</h2>
         <label class="f">Default property<select id="cfg-prop">${propOptions(S.cfg.defaultProperty)}</select></label>
         <button class="btn secondary" data-action="save-prefs">Save</button>
       </div>
-      <p class="muted" style="text-align:center">Rental Ledger for iPhone ${APP_VERSION} · ${S.data ? `${S.data.expenses.length + S.data.income.length} transactions loaded` : ""}</p>`;
+      ${S.data ? ratesEditorHTML() : ""}
+      <p class="muted" style="text-align:center">Rental Ledger ${APP_VERSION} · ${S.data ? `${S.data.expenses.length + S.data.income.length} transactions loaded` : ""}</p>`;
   }
+
+  function propertiesView() {
+    const year = S.year;
+    const e = RL.propertyEstimates(S.data, year);
+    const rows = S.data.properties;
+    return `${back()}
+      <p class="muted">Purchase price and date drive the 27.5-year mid-month depreciation estimate and a San Diego (Prop 13) property-tax estimate. Cash invested is used for cash-on-cash return. Entries keep their property name if you rename or delete a property.</p>
+      <div class="card"><h2>County tax rate</h2>
+        <label class="f">Rate % (e.g. 1.17 for San Diego)<input id="tax-rate" inputmode="decimal" value="${esc(S.data.taxRatePercent)}"></label>
+        <button class="btn secondary" data-action="save-tax-rate">Save tax rate</button>
+      </div>
+      <button class="btn" data-action="new-property">+ Add a property</button>
+      ${rows.length ? `<div class="${isWide() ? "prop-grid" : ""}">${rows.map((p) => {
+        const est = e.rows.find((r) => r.name === p.name) || { depreciation: 0, propertyTax: 0, basis: 0 };
+        return `<div class="card">
+          <div class="row"><div style="flex:1"><b>${esc(p.name)}</b><div class="muted">${p.purchaseDate ? "Purchased " + p.purchaseDate : "No purchase date"} · ${p.purchasePrice ? fmt.format(p.purchasePrice) : "no price"}</div></div>
+            <button class="linkbtn" data-action="edit-property" data-id="${esc(p.id)}">Edit</button></div>
+          <div class="stmt">
+            <div class="r"><span>Depreciable basis${p.landValue === "" || p.landValue == null ? ` (land ${RL.DEFAULT_LAND_PERCENT}%)` : ""}</span><span>${fmt.format(est.basis)}</span></div>
+            <div class="r"><span>${year} depreciation</span><span>${fmt.format(est.depreciation)}</span></div>
+            <div class="r"><span>${year} est. property tax</span><span>${fmt.format(est.propertyTax)}</span></div>
+            ${p.cashInvested ? `<div class="r"><span>Cash invested</span><span>${fmt.format(p.cashInvested)}</span></div>` : ""}
+            ${p.mortgagePayment ? `<div class="r"><span>Monthly mortgage payment</span><span>${fmt.format(p.mortgagePayment)}</span></div>` : ""}
+          </div>
+        </div>`;
+      }).join("")}</div>
+      <div class="card"><div class="r tot" style="display:flex;justify-content:space-between;font-weight:800"><span>Total estimated depreciation · ${year}</span><span>${fmt.format(e.totalDepreciation)}</span></div></div>`
+        : `<div class="card muted">No properties yet. Add one to see depreciation and property-tax estimates.</div>`}`;
+  }
+  function propertyForm(rec) {
+    const r = rec || { name: "", purchaseDate: "", purchasePrice: "", landValue: "", cashInvested: "", mortgagePayment: "", mortgageBalance: "", mortgageRate: "" };
+    const money = (v) => (v === "" || v == null ? "" : Number(v));
+    openSheet({
+      title: rec ? "Edit property" : "New property",
+      body: () => `<div class="form-grid">
+        <label class="f">Property<input id="prop-name" value="${esc(r.name || "")}" placeholder="123 Main St"></label>
+        <label class="f">Purchase date<input id="prop-date" type="date" value="${esc(r.purchaseDate || "")}"></label>
+        <label class="f">Purchase price<input id="prop-price" inputmode="decimal" value="${r.purchasePrice ? Number(r.purchasePrice) : ""}"></label>
+        <label class="f">Land value (optional)<input id="prop-land" inputmode="decimal" placeholder="Defaults to ${RL.DEFAULT_LAND_PERCENT}% of price" value="${r.landValue === "" || r.landValue == null ? "" : r.landValue}"></label>
+        <label class="f">Cash invested<input id="prop-cash" inputmode="decimal" placeholder="Down payment + closing + rehab" value="${r.cashInvested === "" || r.cashInvested == null ? "" : r.cashInvested}"></label>
+        <label class="f">Monthly mortgage payment<input id="prop-mpay" inputmode="decimal" value="${r.mortgagePayment === "" || r.mortgagePayment == null ? "" : r.mortgagePayment}"></label>
+        <label class="f">Mortgage balance<input id="prop-mbal" inputmode="decimal" value="${r.mortgageBalance === "" || r.mortgageBalance == null ? "" : r.mortgageBalance}"></label>
+        <label class="f">Mortgage rate %<input id="prop-mrate" inputmode="decimal" value="${r.mortgageRate === "" || r.mortgageRate == null ? "" : r.mortgageRate}"></label>
+      </div>
+      <button class="btn" data-action="save-property" data-id="${esc(r.id || "")}">${rec ? "Save property" : "Add property"}</button>
+      ${rec ? `<button class="btn danger" data-action="delete-property" data-id="${esc(r.id)}">Delete property</button>` : ""}`,
+    });
+  }
+  async function saveProperty(id) {
+    const name = val("prop-name"), purchaseDate = val("prop-date"), purchasePrice = Number(val("prop-price").replace(/,/g, ""));
+    if (!name || !purchaseDate || !(purchasePrice > 0)) { alert("Enter a name, purchase date and a price above zero."); return; }
+    const num = (id) => { const v = val(id); return v === "" ? "" : Number(v); };
+    try {
+      const rec = RL.cleanProperty({ id: id || undefined, name, purchaseDate, purchasePrice, landValue: num("prop-land"),
+        cashInvested: num("prop-cash"), mortgagePayment: num("prop-mpay"), mortgageBalance: num("prop-mbal"), mortgageRate: num("prop-mrate") });
+      const data = clone();
+      if (id) data.properties = data.properties.map((p) => (p.id === id ? rec : p));
+      else data.properties = [...data.properties, rec];
+      if (await commit(data, [], `Property saved — ${rec.name}`)) { closeSheet(); render(); }
+    } catch (e) { alert(e.message); }
+  }
+  async function deleteProperty(id) {
+    const p = S.data.properties.find((x) => x.id === id);
+    if (!confirm(`Delete the property ${p ? p.name : ""}? Its income and expense entries are kept.`)) return;
+    const data = clone();
+    data.properties = data.properties.filter((x) => x.id !== id);
+    if (await commit(data, [], "Property deleted")) { closeSheet(); if (S.prop === (p && p.name)) S.prop = ""; render(); }
+  }
+  async function saveTaxRate() {
+    const n = Number(val("tax-rate"));
+    if (!isFinite(n) || n < 0) { alert("Enter a tax rate, e.g. 1.17."); return; }
+    const data = clone(); data.taxRatePercent = n;
+    if (await commit(data, [], "Tax rate saved")) render();
+  }
+
+  function homeOfficeHTML() {
+    const h = ((S.data.taxSettings || {}).homeOffice || {})[String(S.year)] || { method: "simplified", officeSqft: "", homeSqft: "" };
+    const actual = [["mortgageInterestOrRent", "Mortgage interest or rent"], ["utilities", "Utilities"], ["insurance", "Insurance"],
+      ["repairs", "Repairs & maintenance"], ["depreciation", "Depreciation (home)"], ["other", "Other"]];
+    const ded = RL.homeOfficeDeduction(S.data, S.year);
+    return `<div class="card"><h2>Home office · ${S.year}</h2>
+      <p class="muted">The deduction appears on the all-properties P&amp;L and in the tax package. It isn't tied to one rental.</p>
+      ${ded.amount ? `<p><b>${fmt.format(ded.amount)}</b> <span class="muted">${esc(ded.detail)}</span></p>` : ""}
+      <label class="f">Method<select id="ho-method">${[["simplified", "Simplified ($5 / sq ft, max 300)"], ["actual", "Actual expenses × business-use %"]].map(([k, l]) => `<option value="${k}" ${h.method === k ? "selected" : ""}>${l}</option>`).join("")}</select></label>
+      <div class="form-grid">
+        <label class="f">Office square feet<input id="ho-office" inputmode="decimal" value="${h.officeSqft || ""}"></label>
+        <label class="f" id="ho-home-wrap">Home square feet (actual method)<input id="ho-home" inputmode="decimal" value="${h.homeSqft || ""}"></label>
+      </div>
+      <div id="ho-actual" class="form-grid" style="margin-top:8px">${actual.map(([k, l]) => `<label class="f">${l}<input id="ho-${k}" inputmode="decimal" value="${h[k] || ""}"></label>`).join("")}</div>
+      <label class="f">Notes<input id="ho-notes" value="${esc(h.notes || "")}"></label>
+      <div class="toolbar"><button class="btn" data-action="save-home-office">Save home office</button>
+        <button class="btn secondary" data-action="clear-home-office">Clear this year</button></div>
+    </div>`;
+  }
+  function syncHomeOfficeForm() {
+    const m = $("ho-method"); if (!m) return;
+    const actual = m.value === "actual";
+    const a = $("ho-actual"), w = $("ho-home-wrap");
+    if (a) a.style.display = actual ? "" : "none";
+    if (w) w.style.display = actual ? "" : "none";
+  }
+  async function saveHomeOffice(clear) {
+    const ts = JSON.parse(JSON.stringify(S.data.taxSettings || RL.defaultTaxSettings()));
+    if (clear) {
+      delete ts.homeOffice[String(S.year)];
+    } else {
+      const rec = { method: val("ho-method") || "simplified", officeSqft: val("ho-office") || 0, homeSqft: val("ho-home") || 0, notes: val("ho-notes") };
+      RL.HOME_OFFICE_ACTUAL_KEYS.forEach((k) => { rec[k] = val("ho-" + k) || 0; });
+      ts.homeOffice[String(S.year)] = rec;
+    }
+    try {
+      const data = clone(); data.taxSettings = RL.cleanTaxSettings(ts);
+      if (await commit(data, [], clear ? "Home office cleared" : "Home office saved")) render();
+    } catch (e) { alert(e.message); }
+  }
+
+  function ratesEditorHTML() {
+    const rates = (S.data.taxSettings || {}).mileageRates || [];
+    return `<div class="card"><h2>IRS mileage rates</h2>
+      <p class="muted">A rate applies from its date through the end of that calendar year, or until the next rate in the same year. Amounts are dollars per mile, e.g. 0.725.</p>
+      <div id="rates-list">${rates.map((r, i) => `<div class="row" style="margin:6px 0"><input type="date" data-rate-from="${i}" value="${esc(r.from)}"><input inputmode="decimal" data-rate-val="${i}" value="${r.rate === "" || r.rate == null ? "" : r.rate}" placeholder="0.725" style="flex:1"><button class="linkbtn" data-action="del-rate" data-idx="${i}">✕</button></div>`).join("")}</div>
+      <div class="toolbar"><button class="btn secondary" data-action="add-rate">+ Add a rate</button>
+        <button class="btn" data-action="save-rates">Save rates</button></div>
+    </div>`;
+  }
+  async function saveRates() {
+    const froms = [...document.querySelectorAll("[data-rate-from]")];
+    const vals = [...document.querySelectorAll("[data-rate-val]")];
+    const raw = froms.map((el, i) => ({ from: el.value, rate: (vals[i] && vals[i].value) || "" }));
+    try {
+      const data = clone();
+      data.taxSettings = RL.cleanTaxSettings({ ...(data.taxSettings || {}), mileageRates: raw });
+      if (await commit(data, [], "Mileage rates saved")) render();
+    } catch (e) { alert(e.message); }
+  }
+  function addRateRow() {
+    const list = $("rates-list"); if (!list) return;
+    const i = list.children.length;
+    const div = document.createElement("div");
+    div.className = "row"; div.style.margin = "6px 0";
+    div.innerHTML = `<input type="date" data-rate-from="${i}" value="${S.year}-01-01"><input inputmode="decimal" data-rate-val="${i}" placeholder="0.725" style="flex:1"><button class="linkbtn" data-action="del-rate" data-idx="${i}">✕</button>`;
+    list.appendChild(div);
+  }
+
+  function exportView() {
+    const y = S.year;
+    return `${back()}
+      <div class="card"><h2>Tax package · ${y}</h2>
+        <p class="muted">A zip for your tax preparer: a Schedule E-style summary per property (Excel + PDF), every ${y} transaction, deposits, the mileage log, depreciation and property-tax estimates, and receipts sorted by property / category / date with an index.</p>
+        <button class="btn" data-action="export-tax">Download ${y} tax package (.zip)</button>
+      </div>
+      <div class="card"><h2>Excel workbook</h2>
+        <p class="muted">Download the full ledger as an Excel file — every line item on a Transactions sheet plus a P&amp;L. Edit amounts, dates or categories in Excel, then upload the same file to sync your changes back. The ID column is how rows are matched — keep it intact, and leave it blank on rows you add in Excel.</p>
+        <div class="toolbar">
+          <button class="btn" data-action="export-workbook">Download workbook (.xlsx)</button>
+          <button class="btn secondary" data-action="export-pnl">P&amp;L only (.xlsx)</button>
+          <button class="btn secondary" data-action="export-year-xlsx">This year's transactions (.xlsx)</button>
+        </div>
+        <div class="toolbar">
+          <label class="btn secondary" style="text-align:center">Upload workbook to sync back<input class="vh" type="file" accept=".xlsx,.xls" data-file="workbook"></label>
+        </div>
+        <label class="check"><input type="checkbox" id="replace-mode"><span>Treat the uploaded workbook as the complete ledger — entries deleted from Excel will also be removed here. Leave unchecked to only add and update.</span></label>
+        <p class="muted" id="import-result"></p>
+      </div>
+      <div class="card"><h2>Full backup</h2>
+        <p class="muted">This app doesn't keep a copy of your ledger on this device. Download a zip of every ledger file plus receipts from GitHub whenever you want a local backup.</p>
+        <button class="btn secondary" data-action="export-backup">Download full backup (.zip)</button>
+      </div>`;
+  }
+
+  let scanItems = [];
+  function scanView() {
+    let inner = "";
+    if (!scanItems.length) {
+      inner = `<div class="scan-drop" data-action="scan-trigger">📷 Snap or upload receipts<div class="muted" style="font-weight:400;margin-top:6px">Select one or many photos or PDFs. Amount, vendor, date and category are filled in for you to review. Nothing is saved until you tap Save.</div></div>`;
+    } else {
+      const ready = scanItems.filter((it) => it.status === "done").length;
+      const reading = scanItems.filter((it) => it.status === "reading").length;
+      inner = scanItems.map((it, idx) => {
+        if (it.status === "reading") return `<div class="scan-item"><div class="ph"></div><div class="body"><p class="muted">Reading receipt…</p></div><button class="linkbtn" data-action="scan-remove" data-idx="${idx}">✕</button></div>`;
+        if (it.status === "error") return `<div class="scan-item">${it.preview ? `<img src="${it.preview}" alt="">` : `<div class="ph"></div>`}<div class="body"><p style="color:var(--red)">${esc(it.error)}</p></div><button class="linkbtn" data-action="scan-remove" data-idx="${idx}">✕</button></div>`;
+        const d = it.draft;
+        return `<div class="scan-item">${it.preview ? `<img src="${it.preview}" alt="">` : `<div class="ph"></div>`}
+          <div class="body form-grid">
+            <label class="f">Date<input type="date" data-scan="${idx}" data-field="date" value="${esc(d.date)}"></label>
+            <label class="f">Amount<input inputmode="decimal" data-scan="${idx}" data-field="amount" value="${esc(d.amount)}"></label>
+            <label class="f">Vendor<input data-scan="${idx}" data-field="vendor" value="${esc(d.vendor)}"></label>
+            <label class="f">Category<select data-scan="${idx}" data-field="category">${RL.EXPENSE_CATEGORIES.map((c) => `<option ${c === d.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label>
+            <label class="f">Property<select data-scan="${idx}" data-field="property">${propOptions(d.property)}</select></label>
+            <label class="f">Notes<input data-scan="${idx}" data-field="notes" value="${esc(d.notes)}"></label>
+            ${it.meta ? `<p class="muted span-2">${esc(it.meta)}</p>` : ""}
+          </div>
+          <button class="linkbtn" data-action="scan-remove" data-idx="${idx}">✕</button></div>`;
+      }).join("");
+      inner += `<div class="toolbar"><button class="btn secondary" data-action="scan-trigger">Add more receipts</button>
+        <button class="btn" data-action="scan-save" ${ready ? "" : "disabled"}>Save ${ready} expense${ready === 1 ? "" : "s"}</button></div>`;
+      if (reading) inner += `<p class="muted">Reading ${reading} receipt${reading > 1 ? "s" : ""}…</p>`;
+    }
+    return `${back()}
+      <p class="muted">For a PDF, the text layer is used when it has any; otherwise the pages can be read like photos (optional). Check every field before saving.</p>
+      ${inner}
+      <input id="scan-file-input" class="vh" type="file" accept="image/*,application/pdf,.pdf" capture="environment" multiple>`;
+  }
+
+  function activityTable(rows) {
+    return `<div class="wide-only card" style="padding:0;overflow:auto"><table class="data">
+      <thead><tr><th>Date</th><th>Payee / type</th><th>Category</th><th>Property</th><th>Notes</th><th class="num">Amount</th></tr></thead>
+      <tbody>${rows.map((r) => `<tr data-action="edit-tx" data-kind="${r.kind}" data-id="${esc(r.id)}">
+        <td class="muted">${esc(r.date)}</td>
+        <td><b>${esc(r.kind === "expense" ? (r.vendor || r.category) : r.type)}</b>${r.attachments && r.attachments.length ? " 📎" : ""}</td>
+        <td>${esc(r.kind === "expense" ? r.category : (r.period && r.period !== r.date.slice(0, 7) ? "for " + r.period : ""))}</td>
+        <td>${esc(r.property || "—")}</td>
+        <td class="muted">${esc(r.notes || "")}</td>
+        <td class="num ${r.kind === "expense" ? "neg" : "pos"}">${r.kind === "expense" ? "−" : "+"}${fmt.format(r.amount)}</td>
+      </tr>`).join("")}</tbody></table></div>`;
+  }
+
 
   /* ---------------------------------------------------------------- sheets (forms) */
   function openSheet(sheet) { S.sheet = sheet; renderSheet(); }
@@ -339,7 +614,8 @@
         ${kind === "expense" ? `<label class="f">Receipt</label>
           <div class="thumbs" id="thumbs">${thumbsHTML(r)}</div>
           <div class="camrow"><label>📷 Take photo<input class="vh" type="file" accept="image/*" capture="environment" data-file="receipt"></label>
-            <label>🖼️ Choose photo<input class="vh" type="file" accept="image/*" data-file="receipt"></label></div>
+            <label>🖼️ Choose photo<input class="vh" type="file" accept="image/*,application/pdf,.pdf" data-file="receipt"></label>
+            <label>📄 PDF<input class="vh" type="file" accept="application/pdf,.pdf" data-file="receipt"></label></div>
           <button class="btn secondary" id="ocr-btn" data-action="ocr" style="display:none">🔍 Read the receipt (fills amount, date, vendor)</button>
           <p class="muted" id="ocr-status"></p>` : ""}
         <button class="btn" data-save data-action="save-tx" data-kind="${kind}" data-id="${esc(r.id || "")}">${isNew ? "Save" : "Save changes"}</button>
@@ -366,7 +642,7 @@
   function thumbsHTML(r) {
     const saved = (r.attachments || []).filter((a) => !(S.sheet && S.sheet.removed && S.sheet.removed.includes(a.path)));
     return saved.map((a) => `<button class="thumb" data-action="view-receipt" data-path="${esc(a.path)}"><span class="lbl">📎 ${esc(a.name)}</span><span class="x" data-action="remove-att" data-path="${esc(a.path)}">✕</span></button>`).join("") +
-      pending.map((p, i) => `<div class="thumb"><img src="${p.url}" alt="receipt"><button class="x" data-action="remove-pending" data-idx="${i}">✕</button></div>`).join("");
+      pending.map((p, i) => `<div class="thumb">${p.url ? `<img src="${p.url}" alt="receipt">` : `<span class="lbl">${esc(p.name || "file")}</span>`}${p.ext === "pdf" ? `<span class="lbl">PDF</span>` : ""}<button class="x" data-action="remove-pending" data-idx="${i}">✕</button></div>`).join("");
   }
   function refreshThumbs() {
     const el = $("thumbs");
@@ -389,14 +665,58 @@
       return { bytes: new Uint8Array(await blob.arrayBuffer()), url: URL.createObjectURL(blob), canvas: c };
     } finally { URL.revokeObjectURL(url); }
   }
+  async function renderPdfPreview(bytes) {
+    const pdfjs = await loadPdfjs();
+    const pdf = await pdfjs.getDocument({ data: bytes }).promise;
+    let text = "";
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const tc = await page.getTextContent();
+      text += tc.items.map((it) => it.str).join(" ") + "\n";
+    }
+    const page = await pdf.getPage(1);
+    const unscaled = page.getViewport({ scale: 1 });
+    const scale = Math.min(2, 1600 / Math.max(unscaled.width, unscaled.height));
+    const viewport = page.getViewport({ scale });
+    const c = document.createElement("canvas");
+    c.width = Math.round(viewport.width); c.height = Math.round(viewport.height);
+    const ctx = c.getContext("2d"); ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
+    await page.render({ canvasContext: ctx, viewport }).promise;
+    return { text, canvas: c, url: c.toDataURL("image/jpeg", 0.72), pages: pdf.numPages };
+  }
+  function applyParsedDraft(d, force) {
+    if (!d) return [];
+    const filled = [];
+    if (d.amount && (force || !val("tx-amount"))) { const a = $("tx-amount"); if (a) { a.value = d.amount.toFixed(2); filled.push("amount"); } }
+    if (d.date) { const a = $("tx-date"); if (a) { a.value = d.date; filled.push("date"); } }
+    if (d.vendor && (force || !val("tx-vendor"))) { const a = $("tx-vendor"); if (a) { a.value = d.vendor; filled.push("vendor"); } }
+    if (d.vendor && d.categoryReason && d.categoryReason !== "none") { const a = $("tx-category"); if (a) { a.value = d.category; filled.push("category"); } }
+    return filled;
+  }
   async function addReceiptFile(file) {
     if (!file) return;
     try {
-      const out = await compressImage(file);
-      pending.push(out);
-      refreshThumbs();
-      toast(`Photo ready (${Math.round(out.bytes.length / 1024)} KB). It uploads when you save.`);
-    } catch (e) { toast(e.message, true); }
+      if (isPdfFile(file)) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const preview = await renderPdfPreview(bytes);
+        const substantial = preview.text.replace(/\s+/g, " ").trim().length >= 30;
+        const method = substantial ? "pdf-text" : "pdf-ocr";
+        pending.push({ bytes, url: preview.url, canvas: preview.canvas, ext: "pdf", name: file.name, pdfText: preview.text, method });
+        refreshThumbs();
+        toast(`PDF ready (${Math.round(bytes.length / 1024)} KB). It uploads when you save.`);
+        const st = $("ocr-status");
+        if (substantial) {
+          const d = RL.parseReceipt(preview.text, vendors(), S.data.rules, today());
+          const filled = applyParsedDraft(d, false);
+          if (st) st.textContent = (filled.length ? `Read from the PDF's text and filled in ${filled.join(", ")}. Please check them.` : "Read the PDF's text but couldn't find the details. Please type them in.") + (preview.pages > 1 ? ` (${preview.pages} pages)` : "");
+        } else if (st) st.textContent = "This PDF has little or no text layer. You can tap Read the receipt to scan the page, or type the details in.";
+      } else {
+        const out = await compressImage(file);
+        pending.push({ ...out, ext: "jpg", name: file.name });
+        refreshThumbs();
+        toast(`Photo ready (${Math.round(out.bytes.length / 1024)} KB). It uploads when you save.`);
+      }
+    } catch (e) { toast(e.message || "Couldn't read that file.", true); }
   }
 
   let tessPromise = null;
@@ -447,7 +767,7 @@
     if (kind === "expense") {
       rec.vendor = val("tx-vendor"); rec.category = val("tx-category");
       const removed = (S.sheet && S.sheet.removed) || [];
-      receipts = pending.map((p) => ({ path: RL.receiptPathFor(date, rec.vendor || "receipt"), bytes: p.bytes }));
+      receipts = pending.map((p) => ({ path: RL.receiptPathFor(date, p.name || rec.vendor || "receipt", undefined, p.ext || "jpg"), bytes: p.bytes }));
       rec.attachments = [...(rec.attachments || []).filter((a) => !removed.includes(a.path)), ...receipts.map((r) => ({ path: r.path }))];
       if (!old) rec.source = "phone";
     } else {
@@ -569,22 +889,254 @@
     } catch (e) { $("rcpt-status").textContent = e.message; }
   }
 
+  async function withLibs() {
+    const [ExcelJS, JSZip] = await Promise.all([loadExcelJS(), loadJSZip()]);
+    return { ExcelJS, JSZip };
+  }
+  async function receiptMapFor(data, year) {
+    const y = String(year);
+    const paths = (data.expenses || []).filter((r) => !year || r.date.startsWith(y)).flatMap((r) => (r.attachments || []).map((a) => a.path));
+    toast("Downloading receipts from GitHub…");
+    return S.ledger.receiptMap(paths);
+  }
+  async function exportTaxPackage() {
+    try {
+      showSaving(true);
+      const libs = await withLibs();
+      const receipts = await receiptMapFor(S.data, S.year);
+      const bytes = await RL.buildTaxPackage(S.data, S.year, receipts, libs);
+      downloadBytes(`rental-ledger-tax-package-${S.year}.zip`, bytes, "application/zip");
+      toast(`Tax package for ${S.year} downloaded.`);
+    } catch (e) { alert(e.message || "Couldn't build the tax package."); }
+    finally { showSaving(false); }
+  }
+  async function makeWorkbook(kind) {
+    const ExcelJS = await loadExcelJS();
+    const wb = new ExcelJS.Workbook();
+    wb.creator = "Rental Ledger";
+    const money = '"$"#,##0.00;[Red]-"$"#,##0.00';
+    const year = S.year, prop = S.prop || "";
+    if (kind !== "pnl") {
+      const ws = wb.addWorksheet("Transactions");
+      const cols = kind === "year"
+        ? ["Type", "Date", "Property", "Vendor/Source", "Category", "Amount", "Notes"]
+        : ["ID", "Type", "Date", "Property", "Vendor or Source", "Category", "Amount", "Notes"];
+      ws.addRow(cols);
+      const inc = S.data.income.filter((r) => kind !== "year" || r.date.startsWith(String(year)));
+      const exp = S.data.expenses.filter((r) => kind !== "year" || r.date.startsWith(String(year)));
+      const rows = [
+        ...exp.map((r) => kind === "year"
+          ? ["Expense", r.date, r.property, r.vendor, r.category, r.amount, r.notes]
+          : [r.id, "Expense", r.date, r.property, r.vendor, r.category, r.amount, r.notes]),
+        ...inc.map((r) => kind === "year"
+          ? ["Income", r.date, r.property, r.type, "", r.amount, r.notes]
+          : [r.id, "Income", r.date, r.property, "", r.type, r.amount, r.notes]),
+      ].sort((a, b) => (a[kind === "year" ? 1 : 2] < b[kind === "year" ? 1 : 2] ? 1 : -1));
+      rows.forEach((r) => ws.addRow(r));
+      const amtCol = kind === "year" ? 6 : 7;
+      ws.getColumn(amtCol).numFmt = money;
+      ws.columns.forEach((c, i) => { c.width = [14, 10, 12, 18, 22, 24, 12, 30][i] || 14; });
+    }
+    if (kind !== "year") {
+      const p = RL.pnl(S.data, year, prop || null);
+      const est = RL.propertyEstimates(S.data, year, prop || null);
+      const ws = wb.addWorksheet("P&L Summary");
+      ws.addRow([`Profit & Loss — ${year} — ${prop || "All properties"}`]);
+      ws.getCell("A1").font = { bold: true, size: 14 };
+      ws.addRow([]);
+      ws.addRow(["Income", "Amount"]);
+      Object.entries(p.incomeByType).sort((a, b) => a[0].localeCompare(b[0])).forEach(([k, v]) => ws.addRow([k, v]));
+      ws.addRow(["Total income", p.totalIncome]);
+      ws.addRow([]);
+      ws.addRow(["Expenses", "Amount"]);
+      Object.entries(p.expensesByCategory).forEach(([k, v]) => ws.addRow([k, v]));
+      ws.addRow(["Total expenses", p.totalExpenses]);
+      ws.addRow(["Net income", p.net]);
+      ws.addRow([]);
+      ws.addRow(["Est. depreciation (27.5-yr straight-line)", est.totalDepreciation]);
+      ws.addRow(["Est. property tax", est.totalPropertyTax]);
+      ws.getColumn(2).numFmt = money;
+    }
+    const buf = await wb.xlsx.writeBuffer();
+    return buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  }
+  async function exportWorkbook() {
+    try { downloadBytes("rental-ledger.xlsx", await makeWorkbook("full"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); toast("Workbook downloaded."); }
+    catch (e) { alert(e.message || "Couldn't build the workbook."); }
+  }
+  async function exportPnl() {
+    try { downloadBytes(`pnl-${S.year}.xlsx`, await makeWorkbook("pnl"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); toast("P&L downloaded."); }
+    catch (e) { alert(e.message || "Couldn't build the P&L."); }
+  }
+  async function exportYearXlsx() {
+    try { downloadBytes(`transactions-${S.year}.xlsx`, await makeWorkbook("year"), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"); toast("Transactions downloaded."); }
+    catch (e) { alert(e.message || "Couldn't build the spreadsheet."); }
+  }
+  async function importWorkbookFile(file) {
+    if (!file) return;
+    const result = $("import-result");
+    try {
+      if (result) result.textContent = "Reading the workbook…";
+      const ExcelJS = await loadExcelJS();
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      const replace = !!($("replace-mode") && $("replace-mode").checked);
+      const res = await RL.importWorkbook(S.data, bytes, replace, ExcelJS);
+      const msg = `From Excel: ${res.added} added, ${res.updated} updated` + (replace ? `, ${res.removed} removed` : "")
+        + (res.skipped ? `, ${res.skipped} row${res.skipped > 1 ? "s" : ""} skipped (missing date/amount or unknown type)` : "") + ".";
+      if (!(res.added + res.updated + res.removed)) { if (result) result.textContent = msg; toast(msg); return; }
+      if (!confirm(msg + "\n\nSave these changes to GitHub?")) { if (result) result.textContent = "Upload cancelled."; return; }
+      if (await commit(res.next, [], "Ledger updated from Excel")) {
+        if (result) result.textContent = msg + " Saved to GitHub.";
+        render();
+        const el = $("import-result"); if (el) el.textContent = msg + " Saved to GitHub.";
+      }
+    } catch (e) {
+      const m = e.message || "Couldn't read that workbook. Make sure it's an .xlsx file with a Transactions sheet.";
+      if (result) result.textContent = m; else alert(m);
+    }
+  }
+  async function exportBackup() {
+    try {
+      showSaving(true);
+      const JSZip = await loadJSZip();
+      toast("Downloading every file and receipt from GitHub…");
+      const paths = await S.ledger.walkReceipts();
+      const receipts = await S.ledger.receiptMap(paths);
+      const entries = RL.backupEntries(S.ledger.texts, Object.entries(receipts).map(([path, bytes]) => ({ path, bytes })));
+      const bytes = await RL.zipEntries(entries, JSZip);
+      downloadBytes(`rental-ledger-backup-${today()}.zip`, bytes, "application/zip");
+      toast("Backup downloaded.");
+    } catch (e) { alert(e.message || "Couldn't build the backup."); }
+    finally { showSaving(false); }
+  }
+
+  const SCAN_METHODS = { "pdf-text": "Read from the PDF's text", "pdf-ocr": "Read from the scanned PDF pages", "ocr": "Read from the photo" };
+  function handleScanFiles(fileList) {
+    if (!fileList || !fileList.length) return;
+    Array.from(fileList).forEach((file) => {
+      const item = { file, status: "reading", preview: "", draft: null, meta: "", error: "", pending: null };
+      scanItems.push(item);
+      processScanItem(item);
+    });
+    render();
+  }
+  async function processScanItem(item) {
+    try {
+      const file = item.file;
+      if (isPdfFile(file)) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        const preview = await renderPdfPreview(bytes);
+        item.preview = preview.url;
+        item.pending = { bytes, url: preview.url, canvas: preview.canvas, ext: "pdf", name: file.name };
+        const substantial = preview.text.replace(/\s+/g, " ").trim().length >= 30;
+        let d = {};
+        if (substantial) {
+          d = RL.parseReceipt(preview.text, vendors(), S.data.rules, today());
+          item.meta = `${SCAN_METHODS["pdf-text"]}.`;
+        } else {
+          item.meta = "This PDF has little or no text layer. Please type the details (the desktop app can rescan it later).";
+        }
+        item.draft = scanDraft(d);
+        item.status = "done";
+      } else {
+        const out = await compressImage(file);
+        item.preview = out.url;
+        item.pending = { ...out, ext: "jpg", name: file.name };
+        item.draft = scanDraft({});
+        item.meta = "Photo attached. You can add it and type the details, or open it later. Optional text reading is on the Add form.";
+        item.status = "done";
+        // Best-effort OCR of the last photo is skipped here to keep batch add snappy; user can use Add > Read the receipt.
+      }
+    } catch (e) {
+      item.status = "error";
+      item.error = (e && e.message) || (isPdfFile(item.file)
+        ? "Couldn't read that PDF. Make sure it isn't password-protected."
+        : "Couldn't read this receipt.");
+    }
+    if (S.tab === "scan") render();
+  }
+  function scanDraft(d) {
+    return {
+      date: d.date && /^\d{4}-\d{2}-\d{2}$/.test(d.date) ? d.date : today(),
+      amount: d.amount ? Number(d.amount).toFixed(2) : "",
+      vendor: d.vendor || "",
+      category: RL.EXPENSE_CATEGORIES.includes(d.category) ? d.category : "Other",
+      property: S.cfg.defaultProperty || (S.data.properties[0] && S.data.properties[0].name) || "",
+      notes: "",
+    };
+  }
+  async function saveScanItems() {
+    const ready = scanItems.filter((it) => it.status === "done");
+    const valid = ready.filter((it) => it.draft.date && Number(it.draft.amount) > 0);
+    if (valid.length < ready.length) { alert("Each receipt needs a date and an amount above zero before it can be saved."); return; }
+    if (!valid.length) return;
+    const data = clone();
+    const receipts = [];
+    for (const it of valid) {
+      const rec = { id: RL.newId(), date: it.draft.date, amount: Number(it.draft.amount), vendor: it.draft.vendor,
+        category: it.draft.category, property: it.draft.property, notes: it.draft.notes, source: "phone", attachments: [] };
+      if (it.pending) {
+        const path = RL.receiptPathFor(rec.date, it.pending.name || rec.vendor || "receipt", rec.id, it.pending.ext || "jpg");
+        rec.attachments = [{ path }];
+        receipts.push({ path, bytes: it.pending.bytes });
+      }
+      data.expenses = [rec, ...data.expenses];
+    }
+    if (await commit(data, receipts, `${valid.length} expense${valid.length === 1 ? "" : "s"} saved`)) {
+      scanItems = scanItems.filter((it) => it.status !== "done");
+      render();
+    }
+  }
+
+
   /* ---------------------------------------------------------------- main render */
   const TABS = [["home", "🏠", "Home"], ["activity", "🧾", "Activity"], ["add", "+", "Add"], ["rent", "🗓️", "Rent"], ["more", "☰", "More"]];
+  const TITLES = { home: "Rental Ledger", activity: "Activity", rent: "Rent roll", properties: "Properties",
+    deposits: "Deposits", mileage: "Mileage & office", scan: "Scan receipts", checks: "Data checks",
+    export: "Export & tax", settings: "Settings", more: "More" };
+  function phoneTabOn(k) {
+    if (k === "more") return S.tab === "more" || MORE_TABS.has(S.tab);
+    return S.tab === k;
+  }
+  function navHTML() {
+    if (S.status === "setup") return "";
+    if (isWide()) {
+      return `<nav class="tabs">${`<div class="brand">Rental Ledger</div>`}${DESKTOP_NAV.map(([k, ic, l]) => {
+        if (k.startsWith("---")) return `<div class="nav-section">${l}</div>`;
+        const on = (k === "add" ? false : S.tab === k);
+        const badge = k === "checks" && S.data && checksCount() ? `<span class="badge">${checksCount()}</span>` : "";
+        return `<button class="${k === "add" ? "add" : ""}${on ? " on" : ""}" data-action="tab" data-tab="${k}"><span class="ic">${ic}</span>${l}${badge}</button>`;
+      }).join("")}</nav>`;
+    }
+    return `<nav class="tabs">${TABS.map(([k, ic, l]) => `<button class="${k === "add" ? "add" : ""}${phoneTabOn(k) ? " on" : ""}" data-action="tab" data-tab="${k}"><span class="ic">${ic}</span>${l}</button>`).join("")}</nav>`;
+  }
+  function pageBody() {
+    const ready = S.status === "ready" && S.data;
+    if (S.status === "setup") return setupView();
+    if (!ready && S.tab !== "settings") return statusView();
+    if (S.tab === "settings") return settingsView();
+    if (!ready) return statusView();
+    if (S.tab === "home") return homeView();
+    if (S.tab === "activity") return activityView();
+    if (S.tab === "rent") return rentView();
+    if (S.tab === "properties") return propertiesView();
+    if (S.tab === "deposits") return depositsView();
+    if (S.tab === "mileage") return mileageView();
+    if (S.tab === "scan") return scanView();
+    if (S.tab === "checks") return checksView();
+    if (S.tab === "export") return exportView();
+    return moreView();
+  }
   function render() {
     const ready = S.status === "ready" && S.data;
-    const title = { home: "Rental Ledger", activity: "Activity", rent: "Rent roll", more: { mileage: "Mileage", deposits: "Deposits", checks: "Data checks", settings: "Settings" }[S.page] || "More" }[S.tab] || "Rental Ledger";
-    let body;
-    if (S.status === "setup") body = setupView();
-    else if (!ready && !(S.tab === "more" && S.page === "settings")) body = statusView();
-    else if (S.tab === "more" && S.page === "settings") body = settingsView();
-    else body = S.tab === "home" ? homeView() : S.tab === "activity" ? activityView() : S.tab === "rent" ? rentView() : moreView();
+    const title = TITLES[S.tab] || "Rental Ledger";
     const pill = !navigator.onLine ? `<span class="pill bad">Offline</span>` : S.status === "loading" ? `<span class="pill"><span class="spinner"></span></span>` : S.status === "ready" ? `<span class="pill ok">Live from GitHub</span>` : S.status === "error" ? `<span class="pill bad">Not loaded</span>` : "";
     const active = document.activeElement && document.activeElement.id === "search";
     $("app").innerHTML = `<header class="top"><h1>${esc(title)}</h1>${pill}${S.status !== "setup" ? `<button class="iconbtn" data-action="reload" aria-label="Reload from GitHub">⟳</button>` : ""}</header>
-      <main>${!navigator.onLine && ready ? `<div class="banner bad">You're offline. You're looking at what was loaded earlier; you can't save until you're back online.</div>` : ""}${body}</main>
-      ${S.status === "setup" ? "" : `<nav class="tabs">${TABS.map(([k, ic, l]) => `<button class="${k === "add" ? "add" : ""}${S.tab === k ? " on" : ""}" data-action="tab" data-tab="${k}"><span class="ic">${ic}</span>${l}</button>`).join("")}</nav>`}`;
+      <main>${!navigator.onLine && ready ? `<div class="banner bad">You're offline. You're looking at what was loaded earlier; you can't save until you're back online.</div>` : ""}${pageBody()}</main>
+      ${navHTML()}`;
     if (active) { const s = $("search"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
+    syncHomeOfficeForm();
   }
 
   /* ---------------------------------------------------------------- events */
@@ -616,9 +1168,9 @@
       if (!getToken()) { alert("Paste your access token first."); return; }
       S.ledger = null; S.tab = "home"; S.page = ""; connect();
     } else if (a === "forget-token") {
-      if (!confirm("Remove the GitHub token from this iPhone? You'll need to paste it again to use the app.")) return;
-      localStorage.removeItem(TOKEN_KEY); S.ledger = null; S.data = null; S.status = "setup"; render(); toast("Token removed from this iPhone");
-    } else if (a === "save-prefs") { S.cfg.defaultProperty = val("cfg-prop"); saveCfg(S.cfg); toast("Saved on this iPhone"); }
+      if (!confirm("Remove the GitHub token from this browser? You'll need to paste it again to use the app.")) return;
+      localStorage.removeItem(TOKEN_KEY); S.ledger = null; S.data = null; S.status = "setup"; render(); toast("Token removed from this browser");
+    } else if (a === "save-prefs") { S.cfg.defaultProperty = val("cfg-prop"); saveCfg(S.cfg); toast("Saved on this device"); }
     else if (a === "kind") { S.kind = el.dataset.kind; render(); }
     else if (a === "edit-tx") {
       const list = el.dataset.kind === "expense" ? S.data.expenses : S.data.income;
@@ -642,16 +1194,42 @@
     else if (a === "save-record") S.sheet.save();
     else if (a === "delete-record") S.sheet.del();
     else if (a === "convert-deposit") convertDeposit(el.dataset.id);
+    else if (a === "new-property") propertyForm(null);
+    else if (a === "edit-property") propertyForm(S.data.properties.find((p) => p.id === el.dataset.id));
+    else if (a === "save-property") saveProperty(el.dataset.id);
+    else if (a === "delete-property") deleteProperty(el.dataset.id);
+    else if (a === "save-tax-rate") saveTaxRate();
+    else if (a === "save-home-office") saveHomeOffice(false);
+    else if (a === "clear-home-office") { if (confirm("Clear the home-office deduction for this year?")) saveHomeOffice(true); }
+    else if (a === "add-rate") addRateRow();
+    else if (a === "del-rate") el.closest(".row").remove();
+    else if (a === "save-rates") saveRates();
+    else if (a === "export-tax") exportTaxPackage();
+    else if (a === "export-workbook") exportWorkbook();
+    else if (a === "export-pnl") exportPnl();
+    else if (a === "export-year-xlsx") exportYearXlsx();
+    else if (a === "export-backup") exportBackup();
+    else if (a === "scan-trigger") $("scan-file-input") && $("scan-file-input").click();
+    else if (a === "scan-remove") { scanItems.splice(Number(el.dataset.idx), 1); render(); }
+    else if (a === "scan-save") saveScanItems();
   });
   document.addEventListener("change", (e) => {
     const t = e.target;
     if (t.dataset.change === "year") { S.year = Number(t.value); render(); }
     else if (t.dataset.change === "prop") { S.prop = t.value; render(); }
     else if (t.dataset.file === "receipt") { addReceiptFile(t.files[0]); t.value = ""; }
+    else if (t.dataset.file === "workbook") { importWorkbookFile(t.files[0]); t.value = ""; }
+    else if (t.id === "scan-file-input") { handleScanFiles(t.files); t.value = ""; }
+    else if (t.id === "ho-method") syncHomeOfficeForm();
   });
   document.addEventListener("input", (e) => {
     if (e.target.dataset.input === "search") { S.search = e.target.value; render(); }
+    else if (e.target.dataset.scan != null && e.target.dataset.field) {
+      const it = scanItems[Number(e.target.dataset.scan)];
+      if (it && it.draft) it.draft[e.target.dataset.field] = e.target.value;
+    }
   });
+  window.addEventListener("resize", () => { if (S._wide !== isWide()) { S._wide = isWide(); render(); } });
   window.addEventListener("online", () => { render(); if (S.status === "error" && S.errorKind === "offline") reload(); });
   window.addEventListener("offline", render);
   document.addEventListener("visibilitychange", () => {

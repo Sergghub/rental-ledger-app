@@ -1,108 +1,103 @@
-# Rental Ledger for iPhone
+# Rental Ledger (web app)
 
-This is the phone version of Rental Ledger. It is a small web page that you add to your iPhone's Home Screen, and after that it opens like an app.
+This is the browser version of Rental Ledger. It works on an iPhone (added to the Home Screen) and in any modern browser on a Mac or PC. It has the same bookkeeping features as the desktop app, and it reads and saves the **same ledger files** in your **private** GitHub repository `rental-ledger-data`. Anything you add here shows up on the other, and nothing has to be converted.
 
-It reads and saves the **same ledger files** as the desktop app, in your **private** GitHub repository `rental-ledger-data`. That means anything you add on the phone shows up on the desktop, and anything added on the desktop shows up on the phone. Nothing has to be converted.
-
-**This repository only holds the app's code. Your data never goes in here.** The app talks straight from your iPhone to your private repository, using an access token that is stored only on your iPhone.
+**This repository only holds the app's code. Your data never goes in here.** The app talks straight from your browser to your private repository, using an access token that is stored only on that device (or in that browser).
 
 ---
 
-## One-time setup (about 15 minutes)
+## If the app is already on your iPhone (updating)
 
-Before you start: make sure the desktop app has synced at least once. Your private `rental-ledger-data` repository should already have a `transactions.csv` file in it.
+You only need to replace the files on GitHub. You do not need a new token or a new repository.
+
+1. Unzip `rental-ledger-mobile.zip`. It contains a folder called `rental-ledger-app`.
+2. On GitHub, open your public `rental-ledger-app` repository.
+3. Click **Add file**, then **Upload files**.
+4. Open the `rental-ledger-app` folder and select **all the files inside it** (including the new `.js` library files: `exceljs.min.js`, `jszip.min.js`, `pdf.min.js`, `pdf.worker.min.js`). Drag them onto the GitHub page.
+5. GitHub will ask whether to replace the existing files. Say yes, then **Commit changes**.
+6. Wait a minute for GitHub Pages to publish.
+7. On the iPhone, open Rental Ledger from the Home Screen (with internet). If you still see the old version, close it completely and open it a second time. The token you already pasted is kept.
+
+On a computer, go to **https://sergghub.github.io/rental-ledger-app/** and refresh the page.
+
+---
+
+## First-time setup (if you have not published the app yet)
 
 ### 1. Make a public repository for the app
 
 1. Sign in at **github.com**.
 2. Click the **+** at the top right, then **New repository**.
-3. Fill it in like this:
-   - **Repository name:** `rental-ledger-app`
-   - Choose **Public**. GitHub Pages is only free for public repositories. This repository holds code only, never your data.
-   - Tick **Add a README file**.
-4. Click **Create repository**.
+3. Name it `rental-ledger-app`, choose **Public**, tick **Add a README file**, and click **Create repository**. GitHub Pages is free for public repositories. This one holds code only, never your data.
 
 ### 2. Upload the app files
 
-1. Unzip `rental-ledger-mobile.zip` on your computer. It contains a folder called `rental-ledger-app`.
-2. On your new repository's page, click **Add file**, then **Upload files**.
-3. Open the `rental-ledger-app` folder. Select **all the files inside it**: `index.html`, `app.js`, `core.js`, `sw.js`, `manifest.webmanifest`, the three `.png` icons, and this `README.md`. Drag them onto the GitHub page.
-4. Click **Commit changes**. If GitHub asks whether to replace the existing README, say yes.
+1. Unzip `rental-ledger-mobile.zip`. It contains a folder called `rental-ledger-app`.
+2. On the repository page, click **Add file**, then **Upload files**.
+3. Select **all the files inside** `rental-ledger-app` and drag them onto the GitHub page, then **Commit changes**.
 
 ### 3. Turn on GitHub Pages
 
-1. In the repository, click **Settings**, then **Pages** in the left menu.
-2. Under **Build and deployment**, set **Source** to **Deploy from a branch**.
-3. Set **Branch** to `main` and the folder to `/ (root)`, then click **Save**.
-4. Wait a minute or two, then refresh the page. It will show your app's address:
-   **https://sergghub.github.io/rental-ledger-app/**
+1. In the repository, click **Settings**, then **Pages**.
+2. Under **Build and deployment**, set **Source** to **Deploy from a branch**, branch `main`, folder `/ (root)`, then **Save**.
+3. After a minute or two the address is **https://sergghub.github.io/rental-ledger-app/**
 
-### 4. Make an access token just for the phone
+### 4. Make an access token
 
-The phone needs a separate token from the desktop. If you ever lose the phone, you can then cancel the phone's token without touching the desktop.
+The phone and each computer browser need a token. You can paste the same token in more than one place, or make a separate one for the phone so you can cancel it if the phone is lost.
 
-1. On GitHub, click your picture at the top right, then **Settings**. Go to **Developer settings**, then **Personal access tokens**, then **Fine-grained tokens**, then **Generate new token**.
+1. On GitHub: your picture → **Settings** → **Developer settings** → **Personal access tokens** → **Fine-grained tokens** → **Generate new token**.
 2. Fill it in like this:
-   - **Token name:** `Rental Ledger iPhone`
-   - **Expiration:** choose **Custom** and pick a date **1 year** from today. "No expiration" was refused before, so don't use it.
-   - **Repository access:** choose **Only select repositories**, then pick `rental-ledger-data`. Pick only that one.
-   - **Permissions → Repository permissions → Contents:** set it to **Read and write**. Leave everything else as it is. GitHub adds "Metadata: Read-only" by itself, and that's fine.
-3. Click **Generate token**. Copy the token (it starts with `github_pat_`). Keep the page open until step 5 is done, because GitHub shows the token only once.
+   - **Token name:** `Rental Ledger web` (or `Rental Ledger iPhone`)
+   - **Expiration:** **Custom**, a date **1 year** from today. "No expiration" was refused before, so don't use it.
+   - **Repository access:** **Only select repositories** → `rental-ledger-data` only.
+   - **Permissions → Repository permissions → Contents:** **Read and write**. Leave everything else as it is.
+3. Click **Generate token** and copy it (it starts with `github_pat_`). GitHub shows it only once.
 
-### 5. Put it on your iPhone
+### 5. Open the app and paste the token
 
-1. Open **Safari** on the iPhone (it has to be Safari) and go to **https://sergghub.github.io/rental-ledger-app/**
-2. Tap the **Share** button (the square with an arrow), then **Add to Home Screen**, then **Add**.
-3. Open **Rental Ledger** from your Home Screen.
-4. The owner (`Sergghub`) and repository (`rental-ledger-data`) are already filled in. Paste the token and tap **Connect**.
+**On an iPhone:** open the address in **Safari**, tap **Share** → **Add to Home Screen**, then open **Rental Ledger** from the Home Screen. The owner (`Sergghub`) and repository (`rental-ledger-data`) are already filled in. Paste the token and tap **Connect**.
 
-That's it. The token is saved only on this iPhone. You can remove it any time from **More, then Settings, then Remove token from this iPhone**.
+**On a Mac or PC:** open **https://sergghub.github.io/rental-ledger-app/** in Chrome, Edge, Firefox or Safari. Paste the token and click **Connect**. For a more app-like window you can also use the browser's "Install" or "Add to Dock / taskbar" option if it offers one.
+
+The desktop app must have synced its ledger to GitHub at least once (`transactions.csv` should already be in the private repository).
+
+The token is saved only in **that browser** on **that device**. Your iPhone and your PC are separate: paste the token once in each. You can remove it any time from **Settings**.
 
 ---
 
 ## Using it
 
-- **＋ (Add):** enter an expense or income.
-  - Start typing a vendor and the category fills in from your past choices, the same as on the desktop.
-  - Attach a receipt with **Take photo** or **Choose photo**. The photo is shrunk before uploading and saved in `receipts/`, just like on the desktop.
-  - **Read the receipt** (optional) fills in the amount, date and vendor from the photo. The first time, it downloads about 5 MB. Always check what it filled in. If it can't read a photo, type the details yourself; the desktop can rescan the receipt later.
-  - Before saving, it warns you about possible duplicates and missing details.
-- **Home:** income, expenses, profit and cash-on-cash for each year and property, a monthly chart, and the P&L.
-- **Activity:** every entry. Search it, and tap an entry to edit or delete it.
-- **Rent:** a month-by-month grid for each lease. Tap a month to mark it paid, which records the rent as income for that month.
-- **More:** the mileage log, security deposits, data checks (duplicates, missing property, deposits recorded as income) and Settings.
+The layout changes with the screen: on a phone you get a bottom tab bar; on a wide computer window you get a side menu, wider tables and two-column forms.
 
-### Phone and desktop together
+- **＋ (Add):** income or expense, with category autofill from your past vendor choices.
+  - Attach a receipt with **Take photo**, **Choose photo**, or **PDF**. Photos are shrunk before upload. PDFs are stored as PDFs; if the PDF has a text layer, amount, date and vendor are filled in for you to check.
+  - **Read the receipt** (optional, photos) uses on-device text recognition. The first time it downloads about 5 MB. Always check what it filled in.
+  - Before saving, it warns you about possible duplicates and missing details.
+- **Home:** income, expenses, profit, cash-on-cash, a monthly chart, the P&L, and depreciation / property-tax estimates.
+- **Activity:** every entry. Search it, and tap a row to edit or delete it. On a computer this is a full table.
+- **Rent:** a month-by-month grid for each lease. Tap a month to mark it paid.
+- **Properties:** names, purchase price and date, land value, cash invested, and mortgage details. These drive depreciation, property-tax estimates and cash-on-cash.
+- **Mileage & office:** trips, IRS mileage rates, and the home-office deduction (simplified or actual).
+- **Scan receipts:** several photos or PDFs at once, reviewed, then saved together.
+- **Data checks:** duplicates, missing property, and income that looks like a security deposit.
+- **Export & tax:**
+  - **Tax package:** a zip with a Schedule E-style summary per property (Excel + PDF), the year's transactions, deposits, mileage, estimates, and receipts sorted into folders with an index.
+  - **Excel workbook:** download, edit in Excel, upload to merge back (matched by ID). Optional "treat as the complete ledger" replaces rows that you deleted in Excel.
+  - **Full backup:** a zip of every ledger file plus receipts, because this app has no local data folder.
+- **Settings:** GitHub connection, token, default property, and mileage rates.
+
+### Phone, computer and desktop app together
 
 - Every save goes **straight to GitHub**.
-- If the ledger changed somewhere else since you opened it, the phone **refuses to save** instead of overwriting anything. It then loads the latest copy, and you tap Save again.
-- The desktop works the same way. If the desktop was already open while you saved on the phone, its next save is refused once. It then refreshes automatically, and you re-enter that one change. Nothing is lost or overwritten.
-- To be safe, click **Refresh** on the desktop (or restart it) after using the phone.
-- The phone never keeps a copy of your data. With no internet connection it shows "You're offline" instead of old numbers.
-
-### Done on the desktop only
-
-These stay on the desktop:
-- property details (purchase price, cash invested and so on)
-- mileage rates and home-office settings
-- depreciation, the year-end tax package and Excel exports
-- bulk receipt import
-
-The phone does show their results.
-
-## Updating the app later
-
-Upload the new files over the old ones (**Add file**, then **Upload files**, then **Commit**). Your iPhone picks up the new version the next time you open the app with internet, sometimes after opening it a second time. Your data is never affected.
+- If the ledger changed somewhere else since you opened it, the app **refuses to save** instead of overwriting anything. It then loads the latest copy, and you tap Save again.
+- The desktop app works the same way. If it was already open while you saved here, its next save is refused once, then it refreshes. Click **Refresh** on the desktop after using the web app (or restart it).
+- This app never keeps a copy of your data. With no internet it shows "You're offline" instead of old numbers.
 
 ## Renewing the token (once a year)
 
-GitHub emails you before the token expires. To renew:
-1. Make a new token as in step 4.
-2. On the phone, open **More, then Settings**, paste the new token and tap **Save & reload**.
+GitHub emails you before the token expires. Make a new token as in step 4, then open **Settings**, paste it and tap **Save & reload**. Do that in each browser where you use the app.
 
 ## If you lose your phone
 
-1. On GitHub, go to **Settings, then Developer settings, then Fine-grained tokens**.
-2. Delete **Rental Ledger iPhone**.
-
-The phone can no longer reach your ledger, and the desktop keeps working.
+On GitHub: **Settings → Developer settings → Fine-grained tokens**, and delete the phone's token. That phone can no longer reach your ledger. Your computer and the desktop app keep working.

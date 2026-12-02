@@ -57,6 +57,27 @@
   const MILEAGE_LABEL = "Auto & travel (standard mileage)";
   const HOME_OFFICE_LABEL = "Home office";
   const LATE_GRACE_DAYS = 5;
+  const DEPRECIATION_YEARS = 27.5;
+  const DEFAULT_LAND_PERCENT = 20;
+  const PROP13_CAP = 0.02;
+  const SCHEDULE_E_LINES = [
+    ["5", "Advertising", ["Advertising"]],
+    ["6", "Auto and travel", ["Auto & travel", "Auto & travel (standard mileage)"]],
+    ["7", "Cleaning and maintenance", ["Cleaning & maintenance"]],
+    ["8", "Commissions", ["Commissions"]],
+    ["9", "Insurance", ["Insurance"]],
+    ["10", "Legal and other professional fees", ["Legal & professional fees"]],
+    ["11", "Management fees", ["Management fees"]],
+    ["12", "Mortgage interest paid to banks, etc.", ["Mortgage interest"]],
+    ["13", "Other interest", ["Other interest"]],
+    ["14", "Repairs", ["Home Improvement/Repairs"]],
+    ["15", "Supplies", ["Supplies"]],
+    ["16", "Taxes", ["Taxes"]],
+    ["17", "Utilities", ["Utilities", "Telecom"]],
+    ["18", "Depreciation expense or depletion", ["Depreciation", "__depreciation_estimate__"]],
+    ["19", "Other", ["Household", "Furniture", "Other", "Home office"]],
+  ];
+  const SCHEDULE_E_NOTE = "Prepared from your Rental Ledger. Line 18 includes the app's 27.5-year depreciation estimate. Furniture and improvements may need to be depreciated instead of expensed. Property tax shown in estimates is not included unless you recorded it as a Taxes expense. Confirm with your tax professional.";
   const BUILTIN_VENDORS = [["home depot", "Home Improvement/Repairs"], ["lowes", "Home Improvement/Repairs"], ["lowe s", "Home Improvement/Repairs"], ["ace hardware", "Home Improvement/Repairs"], ["orchard supply", "Home Improvement/Repairs"], ["ferguson", "Home Improvement/Repairs"], ["sherwin williams", "Home Improvement/Repairs"], ["dunn edwards", "Home Improvement/Repairs"], ["floor decor", "Home Improvement/Repairs"], ["harbor freight", "Supplies"], ["sdg e", "Utilities"], ["sdge", "Utilities"], ["san diego gas", "Utilities"], ["city of san diego", "Utilities"], ["edison", "Utilities"], ["waste management", "Utilities"], ["republic services", "Utilities"], ["edco", "Utilities"], ["at t", "Telecom"], ["verizon", "Telecom"], ["t mobile", "Telecom"], ["comcast", "Telecom"], ["xfinity", "Telecom"], ["cox", "Telecom"], ["spectrum", "Telecom"], ["state farm", "Insurance"], ["allstate", "Insurance"], ["geico", "Insurance"], ["farmers insurance", "Insurance"], ["progressive", "Insurance"], ["usaa", "Insurance"], ["ikea", "Furniture"], ["wayfair", "Furniture"], ["ashley", "Furniture"], ["living spaces", "Furniture"], ["mattress firm", "Furniture"], ["bed bath", "Household"], ["homegoods", "Household"], ["home goods", "Household"], ["costco", "Supplies"], ["target", "Supplies"], ["walmart", "Supplies"], ["amazon", "Supplies"], ["staples", "Supplies"], ["office depot", "Supplies"], ["shell", "Auto & travel"], ["chevron", "Auto & travel"], ["arco", "Auto & travel"], ["mobil", "Auto & travel"], ["76", "Auto & travel"], ["uber", "Auto & travel"], ["lyft", "Auto & travel"], ["zillow", "Advertising"], ["apartments com", "Advertising"], ["craigslist", "Advertising"], ["treasurer tax collector", "Taxes"], ["tax collector", "Taxes"], ["franchise tax", "Taxes"]];
   const KEYWORDS = [[new RegExp("\\bproperty tax|\\btax collector|\\bassessor"), "Taxes"], [new RegExp("\\bmortgage\\b"), "Mortgage interest"], [new RegExp("\\bproperty management|\\bmanagement fee"), "Management fees"], [new RegExp("\\bcommission"), "Commissions"], [new RegExp("\\battorney|\\blaw office|\\blegal\\b|\\bcpa\\b|\\baccounting|\\btax prep"), "Legal & professional fees"], [new RegExp("\\binsurance|\\bpremium\\b|\\bpolicy\\b"), "Insurance"], [new RegExp("\\binternet|\\bwireless|\\bbroadband|\\bcable tv|\\bphone service"), "Telecom"], [new RegExp("\\belectric|\\bgas & electric|\\bwater\\b|\\bsewer|\\btrash|\\brefuse|\\butility|\\butilities"), "Utilities"], [new RegExp("\\bplumb|\\brepair|\\blumber|\\bpaint|\\bhardware|\\bdrywall|\\broofing|\\belectrical|\\bhvac|\\bfaucet|\\bwater heater|\\bcontractor"), "Home Improvement/Repairs"], [new RegExp("\\bclean|\\bjanitor|\\bmaid\\b|\\bcarpet clean|\\bpest|\\blandscap|\\bgardening|\\bpool service"), "Cleaning & maintenance"], [new RegExp("\\bsofa|\\bcouch|\\bmattress|\\bdresser|\\bfurniture|\\btable\\b|\\bchair"), "Furniture"], [new RegExp("\\bfuel|\\bgasoline|\\bunleaded|\\bparking|\\btoll\\b|\\bmileage"), "Auto & travel"], [new RegExp("\\badvertis|\\blisting fee"), "Advertising"], [new RegExp("\\btowel|\\bsheets|\\bcookware|\\bdishes|\\bbedding"), "Household"]];
   const DISPLAY_NAMES = {"sdg e": "SDG&E", "sdge": "SDG&E", "at t": "AT&T", "lowe s": "Lowe's", "lowes": "Lowe's", "t mobile": "T-Mobile", "usaa": "USAA", "edco": "EDCO", "ikea": "IKEA", "arco": "ARCO", "homegoods": "HomeGoods", "apartments com": "Apartments.com"};
@@ -73,6 +94,12 @@
   const r2 = (x) => Math.round((Number(x) + 1e-9) * 100) / 100;
   const round = (x, n) => { const f = Math.pow(10, n); return Math.round(Number(x) * f) / f; };
   const fmt2 = (x) => Number(x).toFixed(2);
+  function pyFloatStr(v) {
+    if (v === "" || v == null) return "";
+    const n = Number(v);
+    if (!isFinite(n)) return String(v);
+    return Number.isInteger(n) ? n.toFixed(1) : String(n);
+  }
   const inProp = (rowProp, prop) => !prop || (rowProp || "") === prop;
   const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
   function cmpTuple(a, b) { for (let i = 0; i < a.length; i++) { const c = cmp(a[i], b[i]); if (c) return c; } return 0; }
@@ -113,6 +140,14 @@
   }
   // Same accepted formats as the desktop's normalize_date.
   function normalizeDate(v) {
+    if (v instanceof Date && !isNaN(v.getTime())) {
+      return isoOk(v.getUTCFullYear(), v.getUTCMonth() + 1, v.getUTCDate());
+    }
+    if (typeof v === "number" && isFinite(v) && v > 20000 && v < 80000) {
+      const d = new Date(Date.UTC(1899, 11, 30));
+      d.setUTCDate(d.getUTCDate() + Math.trunc(v));
+      return d.toISOString().slice(0, 10);
+    }
     const s = strip(v);
     if (!s) return "";
     let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
@@ -875,11 +910,447 @@
     if (added.length || removed.length || changed.length) return `Update ledger: ${added.length} added, ${changed.length} edited, ${removed.length} removed (${host})`;
     return `Update ledger files (${host})`;
   }
-  function receiptPathFor(date, name, id) {
+  function receiptPathFor(date, name, id, ext) {
     const year = (date || localISODate()).slice(0, 4);
-    const stem = (String(name || "receipt").replace(/\.[^.]*$/, "").replace(/[^A-Za-z0-9._ -]+/g, "_").replace(/^[ ._]+|[ ._]+$/g, "").slice(0, 60) || "receipt");
-    return `${RECEIPTS_DIR}/${year}/${id || newId()}__${stem.replace(/ /g, "-")}.jpg`;
+    const raw = String(name || "receipt");
+    const m = raw.match(/\.([A-Za-z0-9]{1,5})$/);
+    let e = String(ext || (m ? m[1] : "jpg")).toLowerCase().replace(/[^a-z0-9]/g, "");
+    if (!e) e = "jpg";
+    const stem = (raw.replace(/\.[^.]*$/, "").replace(/[^A-Za-z0-9._ -]+/g, "_").replace(/^[ ._]+|[ ._]+$/g, "").slice(0, 60) || "receipt");
+    return `${RECEIPTS_DIR}/${year}/${id || newId()}__${stem.replace(/ /g, "-")}.${e}`;
   }
+
+  function cleanProperty(p) {
+    const name = strip(p && p.name);
+    if (!name) throw new LedgerError("A property needs a name.");
+    const purchaseDate = normalizeDate(p.purchaseDate) || "";
+    let purchasePrice = 0;
+    try { purchasePrice = parseAmount(p.purchasePrice || 0); } catch (e) {
+      throw new LedgerError("The purchase price is not a number.");
+    }
+    if (purchasePrice < 0) throw new LedgerError("The purchase price can't be negative.");
+    const rec = { id: String(p.id || newId()), name, purchaseDate, purchasePrice, landValue: optFloat(p.landValue) };
+    PROPERTY_MONEY_FIELDS.forEach((k) => { rec[k] = optFloat(p[k]); });
+    return rec;
+  }
+
+  /* ---------------------------------------------------------------- depreciation / property tax (same math as reports.py) */
+  function depreciableBasis(p) {
+    const land = (p.landValue === "" || p.landValue == null) ? p.purchasePrice * DEFAULT_LAND_PERCENT / 100 : Number(p.landValue);
+    return Math.max(0, Number(p.purchasePrice) - land);
+  }
+  function depreciationForYear(p, year) {
+    const iso = p && p.purchaseDate;
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return 0;
+    const y = Number(iso.slice(0, 4)), m = Number(iso.slice(5, 7));
+    if (year < y) return 0;
+    const monthly = depreciableBasis(p) / DEPRECIATION_YEARS / 12;
+    const rec = DEPRECIATION_YEARS * 12;
+    const through = (yr) => (yr < y ? 0 : Math.min((12 - m + 0.5) + 12 * (yr - y), rec));
+    return r2(monthly * (through(year) - through(year - 1)));
+  }
+  function propertyTaxForYear(p, year, ratePercent) {
+    const iso = p && p.purchaseDate;
+    if (!iso || !/^\d{4}-\d{2}-\d{2}$/.test(iso)) return 0;
+    const y = Number(iso.slice(0, 4));
+    if (year < y) return 0;
+    return r2(Number(p.purchasePrice) * Math.pow(1 + PROP13_CAP, year - y) * Number(ratePercent) / 100);
+  }
+  function propertyEstimates(data, year, prop) {
+    const props = (data.properties || []).filter((p) => !prop || p.name === prop);
+    const rows = props.map((p) => ({
+      name: p.name, purchaseDate: p.purchaseDate, purchasePrice: p.purchasePrice,
+      basis: r2(depreciableBasis(p)), depreciation: depreciationForYear(p, year),
+      propertyTax: propertyTaxForYear(p, year, data.taxRatePercent == null ? DEFAULT_TAX_RATE : data.taxRatePercent),
+    }));
+    return { rows, totalDepreciation: r2(rows.reduce((s, r) => s + r.depreciation, 0)),
+      totalPropertyTax: r2(rows.reduce((s, r) => s + r.propertyTax, 0)) };
+  }
+
+  /* ---------------------------------------------------------------- Schedule E + tax package */
+  function scheduleE(data, year, prop) {
+    const p = pnl(data, year, prop);
+    const props = (data.properties || []).filter((x) => !prop || x.name === prop);
+    const depEst = r2(props.reduce((s, x) => s + depreciationForYear(x, year), 0));
+    const cats = { ...p.expensesByCategory, __depreciation_estimate__: depEst };
+    const lines = SCHEDULE_E_LINES.map(([num, label, keys]) => [num, label, r2(keys.reduce((s, k) => s + (cats[k] || 0), 0))]);
+    const rents = p.totalIncome;
+    const total = r2(lines.reduce((s, r) => s + r[2], 0));
+    const rate = data.taxRatePercent == null ? DEFAULT_TAX_RATE : data.taxRatePercent;
+    return { pnl: p, rents, lines, totalExpenses: total, net: r2(rents - total), depreciationEstimate: depEst,
+      propertyTaxEstimate: r2(props.reduce((s, x) => s + propertyTaxForYear(x, year, rate), 0)) };
+  }
+  function taxPropertyNames(data, year) {
+    const names = new Set((data.properties || []).map((x) => x.name));
+    const y = String(year);
+    for (const key of ["income", "expenses"]) {
+      for (const r of data[key] || []) if (r.date.startsWith(y) && r.property) names.add(r.property);
+    }
+    for (const d of data.deposits || []) if (d.property) names.add(d.property);
+    return [...names].sort();
+  }
+  function taxSafe(s, n) {
+    const t = String(s || "").replace(/[^A-Za-z0-9 ._&-]+/g, "_").replace(/^[ ._]+|[ ._]+$/g, "");
+    return (t || "none").slice(0, n == null ? 40 : n);
+  }
+  function taxCsv(rows, headers) {
+    const lines = [headers, ...rows].map((r) => r.map(csvField).join(",") + "\r\n").join("");
+    return new TextEncoder().encode("\ufeff" + lines);
+  }
+  function taxPackageFiles(data, year) {
+    const y = String(year);
+    const names = taxPropertyNames(data, year);
+    const tx = [];
+    for (const r of data.expenses || []) {
+      if (!r.date.startsWith(y)) continue;
+      tx.push([r.id, "Expense", r.date, r.property, r.vendor, r.category, fmt2(r.amount), r.notes || "",
+        (r.attachments || []).map((a) => a.path).join("; ")]);
+    }
+    for (const r of data.income || []) {
+      if (!r.date.startsWith(y)) continue;
+      tx.push([r.id, "Income", r.date, r.property, "", r.type, fmt2(r.amount), r.notes || "", ""]);
+    }
+    tx.sort((a, b) => cmpTuple([a[2], a[0]], [b[2], b[0]]));
+    const files = {};
+    files[`transactions ${year}.csv`] = taxCsv(tx, ["ID", "Type", "Date", "Property", "Vendor", "Category", "Amount", "Notes", "Receipts"]);
+    files["deposits.csv"] = taxCsv(
+      [...(data.deposits || [])].sort((a, b) => cmp(a.received, b.received)).map((d) =>
+        [d.received, d.tenant, d.property, fmt2(d.amount), d.status, d.resolved, fmt2(depositKeptAmount(d)), d.deductions || "", d.notes || ""]),
+      ["Received", "Tenant", "Property", "Amount", "Status", "Resolved", "Kept (income)", "Deductions", "Notes"]);
+    const mil = mileageSummary(data, year);
+    files[`mileage ${year}.csv`] = taxCsv(mil.trips.map((t) =>
+      [t.date, t.property, t.purpose, t.from, t.to, pyFloatStr(t.miles), t.roundTrip ? "yes" : "no", pyFloatStr(t.totalMiles),
+        t.rate == null ? "set rate" : pyFloatStr(t.rate), t.deduction == null ? "" : fmt2(t.deduction)]),
+      ["Date", "Property", "Purpose", "From", "To", "Miles", "Round trip", "Total miles", "IRS rate", "Deduction"]);
+    const rate = data.taxRatePercent == null ? DEFAULT_TAX_RATE : data.taxRatePercent;
+    files[`estimates ${year}.csv`] = taxCsv((data.properties || []).map((p) =>
+      [p.name, p.purchaseDate, fmt2(p.purchasePrice), fmt2(depreciableBasis(p)), fmt2(depreciationForYear(p, year)),
+        fmt2(propertyTaxForYear(p, year, rate))]),
+      ["Property", "Purchase date", "Purchase price", "Depreciable basis", "Depreciation", "Est. property tax"]);
+    return { names, files };
+  }
+  function taxReceiptPlan(data, year, available) {
+    const y = String(year);
+    const used = new Set();
+    const index = [];
+    const copies = [];
+    const have = available || {};
+    for (const r of [...(data.expenses || [])].sort((a, b) => cmp(a.date, b.date))) {
+      if (!r.date.startsWith(y)) continue;
+      for (const a of r.attachments || []) {
+        const origName = a.name || receiptName(a.path || "");
+        let name = `receipts/${taxSafe(r.property || "No property")}/${taxSafe(r.category)}/` +
+          `${r.date}_${taxSafe(r.vendor || "unknown", 30)}_${fmt2(r.amount)}_${taxSafe(origName, 50)}`;
+        const base = name;
+        let n = 2;
+        while (used.has(name)) {
+          name = base.replace(/(\.[^./]+)?$/, `-${n}$1`);
+          n += 1;
+        }
+        used.add(name);
+        const bytes = have[a.path];
+        const found = !!(bytes && bytes.length);
+        if (found) copies.push({ name, bytes });
+        index.push([found ? name : "(missing on this computer)", r.id, r.date, r.property, r.vendor, r.category, fmt2(r.amount), a.path || ""]);
+      }
+    }
+    return { copies, index };
+  }
+
+  /* A tiny text-only PDF writer matching rental_ledger/simplepdf.py (Helvetica, US Letter). */
+  function latin1Bytes(s) {
+    const out = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      out[i] = c > 255 ? 0x3F : c;
+    }
+    return out;
+  }
+  function concatBytes(parts) {
+    let n = 0;
+    for (const p of parts) n += p.length;
+    const out = new Uint8Array(n);
+    let o = 0;
+    for (const p of parts) { out.set(p, o); o += p.length; }
+    return out;
+  }
+  function pdfEscape(s) {
+    let t = "";
+    for (const ch of String(s)) {
+      const c = ch.charCodeAt(0);
+      t += c > 255 ? "?" : ch;
+    }
+    return t.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
+  }
+  function moneyText(v) {
+    const n = Number(v);
+    const abs = Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return n < 0 ? `-$${abs}` : `$${abs}`;
+  }
+  function buildPdf(pages) {
+    const objs = ["<< /Type /Catalog /Pages 2 0 R >>", null,
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"];
+    const kids = [];
+    for (const page of pages) {
+      let y = 750;
+      const ops = [];
+      for (let item of page) {
+        if (typeof item === "string") item = [item, 10, false, 50, null];
+        let [text, size, bold, x, yy] = item;
+        if (yy == null) { yy = y; y -= size + 5; }
+        ops.push(`BT /${bold ? "F2" : "F1"} ${size} Tf ${x} ${yy} Td (${pdfEscape(text)}) Tj ET`);
+      }
+      const content = ops.join("\n");
+      objs.push(`<< /Length ${latin1Bytes(content).length} >>\nstream\n${content}\nendstream`);
+      const cid = objs.length;
+      objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] `
+        + `/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents ${cid} 0 R >>`);
+      kids.push(objs.length);
+    }
+    objs[1] = `<< /Type /Pages /Kids [${kids.map((k) => `${k} 0 R`).join(" ")}] /Count ${kids.length} >>`;
+    const parts = [latin1Bytes("%PDF-1.4\n")];
+    const offsets = [];
+    let len = parts[0].length;
+    for (let i = 0; i < objs.length; i++) {
+      offsets.push(len);
+      const chunk = latin1Bytes(`${i + 1} 0 obj\n${objs[i]}\nendobj\n`);
+      parts.push(chunk);
+      len += chunk.length;
+    }
+    const xref = len;
+    let xrefStr = `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`;
+    for (const off of offsets) xrefStr += `${String(off).padStart(10, "0")} 00000 n \n`;
+    xrefStr += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+    parts.push(latin1Bytes(xrefStr));
+    return concatBytes(parts);
+  }
+  function scheduleEPdf(data, year, names) {
+    const pages = [];
+    for (const [title, prop] of [["All properties", null], ...names.map((n) => [n, n])]) {
+      const se = scheduleE(data, year, prop);
+      const page = [[`Schedule E summary ${year} - ${title}`, 16, true, 50, 750]];
+      let y = 720;
+      const line = (a, b, v, bold) => {
+        page.push([a, 10, !!bold, 50, y]);
+        page.push([b, 10, !!bold, 80, y]);
+        if (v != null) page.push([moneyText(v), 10, !!bold, 430, y]);
+        y -= 15;
+      };
+      line("", "Income", null, true);
+      for (const [k, v] of Object.entries(se.pnl.incomeByType).sort((a, b) => cmp(a[0], b[0]))) line("", k, v);
+      line("3", "Rents received (total)", se.rents, true);
+      y -= 8;
+      line("", "Expenses", null, true);
+      for (const [num, label, v] of se.lines) line(num, label, v);
+      line("20", "Total expenses", se.totalExpenses, true);
+      line("21", "Income or (loss)", se.net, true);
+      y -= 8;
+      line("", "Deposits held at year end (liability, not income)", se.pnl.depositsHeld);
+      line("", "Est. property tax (not included above)", se.propertyTaxEstimate);
+      y -= 10;
+      const words = SCHEDULE_E_NOTE.split(" ");
+      let cur = "";
+      for (const w of words) {
+        if (cur.length + w.length > 95) { page.push([cur, 8, false, 50, y]); y -= 11; cur = ""; }
+        cur = (cur + " " + w).trim();
+      }
+      if (cur) page.push([cur, 8, false, 50, y]);
+      pages.push(page);
+    }
+    return buildPdf(pages);
+  }
+
+  async function scheduleEWorkbook(data, year, names, ExcelJS) {
+    const wb = new ExcelJS.Workbook();
+    const money = '"$"#,##0.00;[Red]-"$"#,##0.00';
+    const headGreen = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1E7A4E" } };
+    const headRed = { type: "pattern", pattern: "solid", fgColor: { argb: "FFA93B2A" } };
+    const whiteBold = { bold: true, color: { argb: "FFFFFFFF" } };
+    function sheet(title, prop) {
+      const se = scheduleE(data, year, prop);
+      const ws = wb.addWorksheet(taxSafe(title, 31));
+      ws.getColumn(1).width = 8;
+      ws.getColumn(2).width = 44;
+      ws.getColumn(3).width = 16;
+      ws.addRow([`Schedule E summary ${year} - ${title}`]);
+      ws.getCell("A1").font = { bold: true, size: 14 };
+      ws.addRow([]);
+      const incHead = ws.addRow(["Line", "Income", "Amount"]);
+      incHead.eachCell((c) => { c.font = whiteBold; c.fill = headGreen; });
+      for (const [k, v] of Object.entries(se.pnl.incomeByType).sort((a, b) => cmp(a[0], b[0]))) ws.addRow(["", k, v]);
+      const rents = ws.addRow(["3", "Rents received (total)", se.rents]);
+      rents.getCell(2).font = { bold: true };
+      ws.addRow([]);
+      const expHead = ws.addRow(["Line", "Expenses", "Amount"]);
+      expHead.eachCell((c) => { c.font = whiteBold; c.fill = headRed; });
+      for (const [num, label, v] of se.lines) ws.addRow([num, label, v]);
+      ws.addRow(["20", "Total expenses", se.totalExpenses]);
+      ws.addRow(["21", "Income or (loss)", se.net]);
+      ws.getRow(ws.rowCount - 1).getCell(2).font = { bold: true };
+      ws.getRow(ws.rowCount).getCell(2).font = { bold: true };
+      ws.addRow([]);
+      ws.addRow(["", "Security deposits held at year end (liability, not income)", se.pnl.depositsHeld]);
+      ws.addRow(["", "Est. property tax (not included above)", se.propertyTaxEstimate]);
+      if (se.pnl.mileage.missingRate) {
+        ws.addRow(["", `${se.pnl.mileage.missingRate} trip(s) have no IRS rate set - not included`, null]);
+      }
+      ws.addRow([]);
+      ws.addRow(["", SCHEDULE_E_NOTE]);
+      ws.eachRow((row) => { const c = row.getCell(3); if (typeof c.value === "number") c.numFmt = money; });
+    }
+    sheet("All properties", null);
+    for (const n of names) sheet(n, n);
+    const est = wb.addWorksheet("Estimates");
+    est.addRow(["Property", "Purchase date", "Purchase price", "Depreciable basis", `${year} depreciation`, `${year} est. property tax`]);
+    const rate = data.taxRatePercent == null ? DEFAULT_TAX_RATE : data.taxRatePercent;
+    for (const p of data.properties || []) {
+      est.addRow([p.name, p.purchaseDate, p.purchasePrice, r2(depreciableBasis(p)), depreciationForYear(p, year), propertyTaxForYear(p, year, rate)]);
+    }
+    const dep = wb.addWorksheet("Deposits");
+    dep.addRow(["Received", "Tenant", "Property", "Amount", "Status", "Resolved", "Kept (income)", "Deductions"]);
+    for (const d of [...(data.deposits || [])].sort((a, b) => cmp(a.received, b.received))) {
+      dep.addRow([d.received, d.tenant, d.property, d.amount, d.status, d.resolved, depositKeptAmount(d), d.deductions]);
+    }
+    const milWs = wb.addWorksheet("Mileage");
+    const mil = mileageSummary(data, year);
+    milWs.addRow(["Date", "Property", "Purpose", "From", "To", "Miles", "Round trip", "Total miles", "IRS rate", "Deduction"]);
+    for (const t of mil.trips) {
+      milWs.addRow([t.date, t.property, t.purpose, t.from, t.to, t.miles, t.roundTrip ? "yes" : "no", t.totalMiles,
+        t.rate == null ? "set rate" : t.rate, t.deduction]);
+    }
+    const ho = homeOfficeDeduction(data, year);
+    if (ho.amount) {
+      milWs.addRow([]);
+      milWs.addRow(["Home office", ho.detail, "", "", "", "", "", "", "", ho.amount]);
+    }
+    const buf = await wb.xlsx.writeBuffer();
+    return buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  }
+  async function zipEntries(entries, JSZip) {
+    const z = new JSZip();
+    for (const e of entries) z.file(e.name, e.bytes);
+    const buf = await z.generateAsync({ type: "uint8array", compression: "DEFLATE", createFolders: false });
+    return buf;
+  }
+  async function buildTaxPackage(data, year, receiptBytes, libs) {
+    const { names, files } = taxPackageFiles(data, year);
+    const plan = taxReceiptPlan(data, year, receiptBytes || {});
+    files["receipts_index.csv"] = taxCsv(plan.index, ["File in this zip", "Expense ID", "Date", "Property", "Vendor", "Category", "Amount", "Original path"]);
+    files[`Schedule E summary ${year}.pdf`] = scheduleEPdf(data, year, names);
+    if (libs && libs.ExcelJS) files[`Schedule E summary ${year}.xlsx`] = await scheduleEWorkbook(data, year, names, libs.ExcelJS);
+    const entries = Object.keys(files).sort().map((name) => ({ name, bytes: files[name] }));
+    // Keep a stable, desktop-like order rather than alphabetical.
+    const order = [`Schedule E summary ${year}.xlsx`, `Schedule E summary ${year}.pdf`, `transactions ${year}.csv`,
+      "deposits.csv", `mileage ${year}.csv`, `estimates ${year}.csv`, "receipts_index.csv"];
+    const ordered = [];
+    for (const n of order) if (files[n]) ordered.push({ name: n, bytes: files[n] });
+    for (const c of plan.copies) ordered.push(c);
+    if (libs && libs.JSZip) return zipEntries(ordered, libs.JSZip);
+    return ordered;
+  }
+
+  /* ---------------------------------------------------------------- Excel import (same rules as migrate.merge_rows) */
+  function excelCellValue(v) {
+    if (v == null || v === "") return "";
+    if (v instanceof Date) return v;
+    if (typeof v === "object") {
+      if (v.result != null) return excelCellValue(v.result);
+      if (Array.isArray(v.richText)) return v.richText.map((x) => x.text).join("");
+      if (v.text != null) return v.text;
+      if (v.hyperlink && v.text == null) return v.hyperlink;
+    }
+    return v;
+  }
+  function mergeRows(data, rows, replace) {
+    const expMap = {};
+    const incMap = {};
+    for (const r of data.expenses || []) expMap[r.id] = r;
+    for (const r of data.income || []) incMap[r.id] = r;
+    const seenExp = new Set(), seenInc = new Set();
+    let added = 0, updated = 0, skipped = 0;
+    for (const row of rows) {
+      const typ = strip(row.Type).toLowerCase();
+      const date = normalizeDate(row.Date);
+      let amount = 0;
+      try { amount = parseAmount(row.Amount); } catch (e) { amount = 0; }
+      if (!date || !amount || amount <= 0 || (typ !== "expense" && typ !== "income")) { skipped += 1; continue; }
+      const rid = strip(row.ID) || newId();
+      const prop = strip(row.Property);
+      const notes = strip(row.Notes);
+      const cat = strip(row.Category);
+      if (typ === "expense") {
+        const old = expMap[rid] || {};
+        const rec = { id: rid, date, property: prop, amount: r2(amount), notes,
+          vendor: strip(row["Vendor or Source"] || row["Vendor/Source"] || ""),
+          category: EXPENSE_CATEGORIES.includes(cat) ? cat : "Other",
+          source: old.source || "excel", attachments: old.attachments || [] };
+        if (expMap[rid]) updated += 1; else added += 1;
+        expMap[rid] = rec;
+        seenExp.add(rid);
+      } else {
+        const rec = { id: rid, date, property: prop, amount: r2(amount), notes,
+          type: INCOME_TYPES.includes(cat) ? cat : "Other",
+          period: (incMap[rid] && incMap[rid].period) || "" };
+        if (incMap[rid]) updated += 1; else added += 1;
+        incMap[rid] = rec;
+        seenInc.add(rid);
+      }
+    }
+    let expenses = Object.values(expMap), income = Object.values(incMap);
+    let removed = 0;
+    if (replace) {
+      removed = expenses.length + income.length - seenExp.size - seenInc.size;
+      expenses = expenses.filter((r) => seenExp.has(r.id));
+      income = income.filter((r) => seenInc.has(r.id));
+    }
+    return { next: { ...data, expenses, income }, added, updated, skipped, removed };
+  }
+  async function readWorkbookRows(bytes, ExcelJS) {
+    try {
+      const wb = new ExcelJS.Workbook();
+      await wb.xlsx.load(bytes);
+      const ws = wb.getWorksheet("Transactions") || wb.worksheets[0];
+      if (!ws) throw new LedgerError("Couldn't read that workbook. Make sure it's an .xlsx file with a Transactions sheet.");
+      const headers = [];
+      ws.getRow(1).eachCell({ includeEmpty: false }, (cell, col) => { headers[col] = strip(excelCellValue(cell.value)); });
+      if (!headers.includes("Type") || !headers.includes("Amount") || !headers.includes("Date")) {
+        throw new LedgerError("The first sheet needs Type, Date and Amount columns (and ideally ID).");
+      }
+      const out = [];
+      ws.eachRow({ includeEmpty: false }, (row, n) => {
+        if (n === 1) return;
+        const obj = {};
+        let any = false;
+        headers.forEach((h, col) => {
+          if (!h) return;
+          const v = excelCellValue(row.getCell(col).value);
+          if (v !== "" && v != null) any = true;
+          obj[h] = v == null ? "" : v;
+        });
+        if (any) out.push(obj);
+      });
+      return out;
+    } catch (e) {
+      if (e instanceof LedgerError) throw e;
+      throw new LedgerError("Couldn't read that workbook. Make sure it's an .xlsx file with a Transactions sheet.");
+    }
+  }
+  async function importWorkbook(data, bytes, replace, ExcelJS) {
+    return mergeRows(data, await readWorkbookRows(bytes, ExcelJS), !!replace);
+  }
+
+  /* A full backup of the ledger files plus every receipt (for download; nothing is stored on this device). */
+  function backupEntries(texts, receipts) {
+    const entries = [];
+    for (const n of SYNCED_FILES) {
+      if (texts[n] == null) continue;
+      entries.push({ name: n, bytes: new TextEncoder().encode(texts[n]) });
+    }
+    for (const r of receipts || []) if (r && r.path && r.bytes) entries.push({ name: r.path, bytes: r.bytes });
+    return entries;
+  }
+
 
   /* ---------------------------------------------------------------- receipt text -> draft (same heuristics as scan.py) */
   const MAX_PLAUSIBLE = 100000;
@@ -1210,6 +1681,36 @@
       return this.data;
     }
 
+    async listDir(rel, offlineMsg) {
+      let url = rel ? this.url(rel) : `${API}/repos/${encodeURIComponent(this.cfg.owner)}/${encodeURIComponent(this.cfg.repo)}/contents`;
+      if (rel && this.cfg.branch) url += `?ref=${encodeURIComponent(this.cfg.branch)}`;
+      const r = await this.call("GET", url, this.headers(), undefined, offlineMsg);
+      if (r.status === 404) return [];
+      this.check(r);
+      const d = JSON.parse(fromUtf8(r.body));
+      return Array.isArray(d) ? d.map((x) => ({ name: x.name, path: x.path, type: x.type, sha: x.sha, size: x.size })) : [];
+    }
+    async walkReceipts(offlineMsg) {
+      const years = await this.listDir(RECEIPTS_DIR, offlineMsg);
+      const out = [];
+      for (const y of years) {
+        if (y.type === "dir") {
+          const files = await this.listDir(y.path, offlineMsg);
+          for (const f of files) if (f.type === "file") out.push(f.path);
+        } else if (y.type === "file") out.push(y.path);
+      }
+      return out;
+    }
+    async receiptMap(paths, offlineMsg) {
+      const uniq = [...new Set((paths || []).filter(Boolean))];
+      const pairs = await Promise.all(uniq.map(async (p) => {
+        try { const rf = await this.getFile(p, offlineMsg); return rf.exists ? [p, rf.bytes] : null; }
+        catch (e) { return null; }
+      }));
+      const map = {};
+      for (const p of pairs) if (p) map[p[0]] = p[1];
+      return map;
+    }
     async receiptBytes(rel) {
       const rf = await this.getFile(safeReceiptPath(rel));
       if (!rf.exists) throw new SyncError("That receipt isn't in the GitHub repository.");
@@ -1230,6 +1731,11 @@
     mileageRateFor, mileageSummary, homeOfficeDeduction, pnl, duplicateKey, findDuplicates, missingProperty, checkEntry,
     rentRoll, cashFlowByMonth, cashOnCash, cashOnCashAll, describe, receiptPathFor,
     GitHubLedger, fetchTransport, bytesToB64, b64ToBytes, parseReceipt, findAmounts, findDate,
+    DEFAULT_TAX_RATE, DEFAULT_LAND_PERCENT, DEPRECIATION_YEARS, PROP13_CAP, SCHEDULE_E_LINES, SCHEDULE_E_NOTE,
+    cleanProperty, depreciableBasis, depreciationForYear, propertyTaxForYear, propertyEstimates,
+    scheduleE, taxPropertyNames, taxSafe, taxCsv, taxPackageFiles, taxReceiptPlan, buildPdf, scheduleEPdf,
+    scheduleEWorkbook, zipEntries, buildTaxPackage, mergeRows, readWorkbookRows, importWorkbook,
+    excelCellValue, backupEntries,
   };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.RL = api;
