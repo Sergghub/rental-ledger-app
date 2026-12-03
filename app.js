@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.0";
+  const APP_VERSION = "2.0.2";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
   const TESSERACT_SRI = "sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F";
@@ -597,8 +597,8 @@
 
 
   /* ---------------------------------------------------------------- sheets (forms) */
-  function openSheet(sheet) { S.sheet = sheet; renderSheet(); }
-  function closeSheet() { S.sheet = null; pending = []; renderSheet(); }
+  function openSheet(sheet) { revokeReceiptPreview(); S.sheet = sheet; renderSheet(); }
+  function closeSheet() { revokeReceiptPreview(); S.sheet = null; pending = []; renderSheet(); }
   function renderSheet() {
     const s = S.sheet;
     if (!s) { $("sheet-root").innerHTML = ""; return; }
@@ -896,14 +896,39 @@
     const data = RL.convertIncomeToDeposits(clone(), [{ incomeId: id, tenant: tenant.trim(), status: "held" }]);
     if (await commit(data, [], "Moved to deposits")) render();
   }
+  let receiptPreviewUrl = null;
+  function revokeReceiptPreview() {
+    if (receiptPreviewUrl) { URL.revokeObjectURL(receiptPreviewUrl); receiptPreviewUrl = null; }
+  }
+  function mimeForReceipt(path) {
+    if (/\.pdf$/i.test(path)) return "application/pdf";
+    if (/\.png$/i.test(path)) return "image/png";
+    if (/\.webp$/i.test(path)) return "image/webp";
+    if (/\.gif$/i.test(path)) return "image/gif";
+    return "image/jpeg";
+  }
+  function looksLikePdf(bytes) {
+    return !!(bytes && bytes.length >= 5 &&
+      String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]) === "%PDF-");
+  }
   async function viewReceipt(path) {
     openSheet({ title: "Receipt", body: () => `<p class="muted" id="rcpt-status"><span class="spinner"></span> Downloading from GitHub…</p><div id="rcpt"></div>` });
     try {
       const bytes = await S.ledger.receiptBytes(path);
-      const type = /\.pdf$/i.test(path) ? "application/pdf" : /\.png$/i.test(path) ? "image/png" : "image/jpeg";
+      const type = mimeForReceipt(path);
+      const name = path.split("/").pop();
+      if (!bytes || !bytes.length) throw new Error("The receipt file on GitHub is empty.");
       const url = URL.createObjectURL(new Blob([bytes], { type }));
-      $("rcpt-status").textContent = path.split("/").pop();
-      $("rcpt").innerHTML = type === "application/pdf" ? `<a class="btn" href="${url}" target="_blank" rel="noopener">Open PDF</a>` : `<img class="full" src="${url}" alt="receipt">`;
+      receiptPreviewUrl = url;
+      const dl = `<p class="toolbar"><a class="btn secondary" href="${url}" download="${esc(name)}">Download</a></p>`;
+      $("rcpt-status").textContent = name;
+      if (type === "application/pdf") {
+        $("rcpt").innerHTML = (looksLikePdf(bytes)
+          ? `<iframe class="pdf-frame" src="${url}" title="Receipt PDF"></iframe>`
+          : `<p class="muted">This file doesn't look like a readable PDF. You can still download it and try opening it on this computer.</p>`) + dl;
+      } else {
+        $("rcpt").innerHTML = `<img class="full" src="${url}" alt="receipt">${dl}`;
+      }
     } catch (e) { $("rcpt-status").textContent = e.message; }
   }
 

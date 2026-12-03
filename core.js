@@ -1566,13 +1566,15 @@
       this.check(r);
       const d = JSON.parse(fromUtf8(r.body));
       if (!d || (d.type && d.type !== "file")) throw new SyncError(`${rel} on GitHub is not a file.`);
-      let bytes;
+      let bytes = new Uint8Array(0);
+      const size = Number(d.size || 0);
       if (d.content && (d.encoding || "base64") === "base64") bytes = b64ToBytes(d.content);
-      else if (Number(d.size || 0) > 0) {        // files over 1 MB: ask for the raw bytes
+      // Files over 1 MB (and any decode whose length doesn't match) need the raw media type.
+      if (size > 0 && bytes.length !== size) {
         const r2_ = await this.call("GET", url, this.headers(true), undefined, offlineMsg);
         this.check(r2_);
         bytes = r2_.body;
-      } else bytes = new Uint8Array(0);
+      }
       return { exists: true, sha: String(d.sha || ""), bytes };
     }
     async putFile(rel, bytes, sha, message) {

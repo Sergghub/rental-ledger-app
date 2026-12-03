@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://api.github.com https://cdn.jsdelivr.net data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://api.github.com https://cdn.jsdelivr.net data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'self' blob:; object-src 'self' blob:">
 <meta name="referrer" content="no-referrer">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
@@ -113,6 +113,7 @@
   .center { text-align: center; padding: 40px 10px; }
   .badge { background: var(--red); color: #fff; border-radius: 99px; font-size: .66rem; padding: 0 5px; margin-left: 3px; }
   img.full { width: 100%; border-radius: 12px; margin-top: 8px; }
+  iframe.pdf-frame { width: 100%; height: min(70vh, 720px); min-height: 360px; border: 0; border-radius: 12px; margin-top: 8px; background: #fff; }
 
   .form-grid .span-2 { display: block; }
   .toolbar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
