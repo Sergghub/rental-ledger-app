@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.3";
+  const APP_VERSION = "2.0.4";
   const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
@@ -357,7 +357,45 @@
       ${(() => { const missing = RL.propertiesMissingDetails(S.data); return missing.length ? `<div class="group">Used in the ledger, not yet in your property list (${missing.length})</div>
       <div class="list">${missing.map((n) => `<div class="item"><div class="main"><div class="t">${esc(n)}</div><div class="s">Add it to unlock depreciation and cash-on-cash</div></div><button class="btn small" data-action="add-missing-property" data-name="${esc(n)}">Add</button></div>`).join("")}</div>` : ""; })()}
       <div class="group">Income that looks like a security deposit (${cands.length})</div>
-      ${cands.length ? `<div class="list">${cands.map((r) => `<div class="item"><div class="main"><div class="t">${esc(r.type)} · ${fmt.format(r.amount)}</div><div class="s">${esc([r.date, r.property, r.notes].join(" · "))}</div></div><button class="btn small" data-action="convert-deposit" data-id="${esc(r.id)}">Move to deposits</button></div>`).join("")}</div>` : `<p class="muted">None.</p>`}`;
+      ${cands.length ? `<div class="list">${cands.map((r) => `<div class="item"><div class="main"><div class="t">${esc(r.type)} · ${fmt.format(r.amount)}</div><div class="s">${esc([r.date, r.property, r.notes].join(" · "))}</div></div><button class="btn small" data-action="convert-deposit" data-id="${esc(r.id)}">Move to deposits</button></div>`).join("")}</div>` : `<p class="muted">None.</p>`}
+      ${receiptCheckHTML()}`;
+  }
+  function receiptCheckHTML() {
+    const rc = S.receiptCheck;
+    const attachName = (p) => (p || "").split("/").pop() || p;
+    let body = `<p class="muted">Checks whether each attached receipt is actually in GitHub (without opening it). This uses a light request per file.</p>
+      <button class="btn secondary" data-action="check-receipts"${rc && rc.running ? " disabled" : ""}>${rc && rc.running ? "Checking…" : "Check receipts on GitHub"}</button>`;
+    if (rc && rc.running) return `<div class="group">Receipts on GitHub</div>${body}<p class="muted">Checking…</p>`;
+    if (rc && rc.error) return `<div class="group">Receipts on GitHub</div>${body}<p class="banner bad">${esc(rc.error)}</p>`;
+    if (!rc) return `<div class="group">Receipts on GitHub</div>${body}`;
+    const miss = rc.missing || [], empty = rc.empty || [];
+    body += `<p class="muted" style="margin-top:8px">Checked ${rc.checked} file${rc.checked === 1 ? "" : "s"}.</p>`;
+    if (!miss.length && !empty.length) body += `<p class="muted">Every attached receipt is in GitHub and has content.</p>`;
+    if (empty.length) body += `<div class="group">0 bytes in GitHub (${empty.length})</div>
+      <p class="muted">Nothing was stored for these. Re-attach the file here, or if you still have it in Documents\Rental Ledger\receipts, open the desktop app and click Re-upload receipts.</p>
+      <div class="list">${empty.map((p) => `<div class="item"><div class="main"><div class="t">${esc(attachName(p))}</div><div class="s">${esc(p)}</div></div></div>`).join("")}</div>`;
+    if (miss.length) body += `<div class="group">Not in GitHub (${miss.length})</div>
+      <p class="muted">These may only be on your PC. If they're in Documents\Rental Ledger\receipts, open the desktop app and click Re-upload receipts, or attach them again here.</p>
+      <div class="list">${miss.map((p) => `<div class="item"><div class="main"><div class="t">${esc(attachName(p))}</div><div class="s">${esc(p)}</div></div></div>`).join("")}</div>`;
+    return `<div class="group">Receipts on GitHub</div>${body}`;
+  }
+  async function checkReceiptsOnGitHub() {
+    if (!S.ledger || !S.data) return;
+    S.receiptCheck = { running: true };
+    render();
+    try {
+      const paths = [...new Set((S.data.expenses || []).flatMap((r) => (r.attachments || []).map((a) => a.path)).filter(Boolean))];
+      const missing = [], empty = [];
+      for (const path of paths) {
+        const st = await S.ledger.receiptStat(path);
+        if (!st.exists) missing.push(path);
+        else if (!st.size) empty.push(path);
+      }
+      S.receiptCheck = { running: false, missing, empty, checked: paths.length };
+    } catch (e) {
+      S.receiptCheck = { running: false, error: e.message };
+    }
+    render();
   }
 
   function settingsView() {
@@ -1362,6 +1400,7 @@
     else if (a === "scan-trigger") $("scan-file-input") && $("scan-file-input").click();
     else if (a === "scan-remove") { scanItems.splice(Number(el.dataset.idx), 1); render(); }
     else if (a === "scan-save") saveScanItems();
+    else if (a === "check-receipts") checkReceiptsOnGitHub();
     else if (a === "add-missing-property") {
       S.tab = "properties"; S.page = "";
       window.scrollTo(0, 0);

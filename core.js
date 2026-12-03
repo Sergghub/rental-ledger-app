@@ -1562,20 +1562,69 @@
       let url = this.url(rel);
       if (this.cfg.branch) url += `?ref=${encodeURIComponent(this.cfg.branch)}`;
       const r = await this.call("GET", url, this.headers(), undefined, offlineMsg);
-      if (r.status === 404) return { exists: false, sha: null, bytes: new Uint8Array(0) };
+      if (r.status === 404) return { exists: false, sha: null, bytes: new Uint8Array(0), size: 0 };
       this.check(r);
       const d = JSON.parse(fromUtf8(r.body));
-      if (!d || (d.type && d.type !== "file")) throw new SyncError(`${rel} on GitHub is not a file.`);
-      let bytes = new Uint8Array(0);
+      if (Array.isArray(d) || !d || (d.type && d.type !== "file")) throw new SyncError(`${rel} on GitHub is not a file.`);
       const size = Number(d.size || 0);
+      const sha = String(d.sha || "");
+      let bytes = new Uint8Array(0);
       if (d.content && (d.encoding || "base64") === "base64") bytes = b64ToBytes(d.content);
-      // Files over 1 MB (and any decode whose length doesn't match) need the raw media type.
+      // Files over 1 MB come back with content: "" and encoding: "none". Also retry if
+      // a raw request in the browser comes back 200 with an empty body (redirect/CORS).
       if (size > 0 && bytes.length !== size) {
-        const r2_ = await this.call("GET", url, this.headers(true), undefined, offlineMsg);
-        this.check(r2_);
-        bytes = r2_.body;
+        bytes = await this.fetchLargeFile(url, sha, size, offlineMsg);
       }
-      return { exists: true, sha: String(d.sha || ""), bytes };
+      return { exists: true, sha, bytes, size };
+    }
+    looksLikeMetadataJson(bytes) {
+      if (!bytes || bytes.length < 2 || bytes[0] !== 0x7b) return false;
+      try {
+        const d = JSON.parse(fromUtf8(bytes.subarray(0, Math.min(bytes.length, 4000))));
+        return !!(d && typeof d === "object" && (d.encoding != null || d.download_url != null || d.git_url != null) && d.sha);
+      } catch (e) { return false; }
+    }
+    async fetchLargeFile(contentsUrl, sha, size, offlineMsg) {
+      const tryRaw = async (url, accept) => {
+        const h = this.headers();
+        h.Accept = accept;
+        const r = await this.call("GET", url, h, undefined, offlineMsg);
+        if (r.status !== 200 || !r.body || !r.body.length) return null;
+        if (this.looksLikeMetadataJson(r.body)) return null;
+        return r.body;
+      };
+      for (const accept of ["application/vnd.github.raw+json", "application/vnd.github.v3.raw", "application/vnd.github.raw"]) {
+        const got = await tryRaw(contentsUrl, accept);
+        if (got && (!size || got.length === size || got.length > 0)) return got;
+      }
+      if (sha) {
+        const blobUrl = `${API}/repos/${encodeURIComponent(this.cfg.owner)}/${encodeURIComponent(this.cfg.repo)}/git/blobs/${encodeURIComponent(sha)}`;
+        for (const accept of ["application/vnd.github.raw+json", "application/vnd.github.raw"]) {
+          const got = await tryRaw(blobUrl, accept);
+          if (got) return got;
+        }
+        const meta = await this.call("GET", blobUrl, this.headers(), undefined, offlineMsg);
+        if (meta.status === 200) {
+          try {
+            const b = JSON.parse(fromUtf8(meta.body));
+            if (b.content && (b.encoding || "base64") === "base64") {
+              const bytes = b64ToBytes(b.content);
+              if (bytes.length) return bytes;
+            }
+          } catch (e) { /* not JSON */ }
+        }
+      }
+      return new Uint8Array(0);
+    }
+    async receiptStat(rel, offlineMsg) {
+      let url = this.url(safeReceiptPath(rel));
+      if (this.cfg.branch) url += `?ref=${encodeURIComponent(this.cfg.branch)}`;
+      const r = await this.call("GET", url, this.headers(), undefined, offlineMsg);
+      if (r.status === 404) return { exists: false, sha: null, size: 0 };
+      this.check(r);
+      const d = JSON.parse(fromUtf8(r.body));
+      if (Array.isArray(d) || !d || (d.type && d.type !== "file")) return { exists: false, sha: null, size: 0 };
+      return { exists: true, sha: String(d.sha || ""), size: Number(d.size || 0) };
     }
     async putFile(rel, bytes, sha, message) {
       const payload = { message, content: bytesToB64(bytes) };
@@ -1727,8 +1776,17 @@
       return map;
     }
     async receiptBytes(rel) {
-      const rf = await this.getFile(safeReceiptPath(rel));
-      if (!rf.exists) throw new SyncError("That receipt isn't in the GitHub repository.");
+      const path = safeReceiptPath(rel);
+      const rf = await this.getFile(path);
+      if (!rf.exists) {
+        throw new SyncError("That receipt isn't in the GitHub repository. It may only be on your PC. If it's in Documents\\Rental Ledger\\receipts, open the desktop app and click Re-upload receipts, or attach the file again here.", "missing-receipt");
+      }
+      if (!rf.bytes || !rf.bytes.length) {
+        if (rf.size > 0) {
+          throw new SyncError(`GitHub has this receipt (${Math.max(1, Math.round(rf.size / 1024))} KB) but it couldn't be downloaded. Try again, or open it in the desktop app.`, "receipt-fetch");
+        }
+        throw new SyncError("This receipt file is 0 bytes in GitHub — nothing was stored. Re-attach the PDF or photo here, or if you still have it in Documents\\Rental Ledger\\receipts, open the desktop app and click Re-upload receipts.", "empty-receipt");
+      }
       return rf.bytes;
     }
   }
