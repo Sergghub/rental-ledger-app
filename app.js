@@ -3,7 +3,8 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.2";
+  const APP_VERSION = "2.0.3";
+  const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
   const TESSERACT_SRI = "sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F";
@@ -66,6 +67,7 @@
 
   /* ---------------------------------------------------------------- loading & saving */
   function transport() { return window.RL_TEST_TRANSPORT || RL.fetchTransport; }
+  if (window.RL_TEST_TRANSPORT) window.__rlAddReceiptFiles = (...a) => addReceiptFiles(...a);
   async function connect() {
     const token = getToken();
     if (!token) { S.status = "setup"; render(); return; }
@@ -597,8 +599,8 @@
 
 
   /* ---------------------------------------------------------------- sheets (forms) */
-  function openSheet(sheet) { revokeReceiptPreview(); S.sheet = sheet; renderSheet(); }
-  function closeSheet() { revokeReceiptPreview(); S.sheet = null; pending = []; renderSheet(); }
+  function openSheet(sheet) { closeReceiptViewer(); S.sheet = sheet; renderSheet(); }
+  function closeSheet() { closeReceiptViewer(); S.sheet = null; pending = []; renderSheet(); }
   function renderSheet() {
     const s = S.sheet;
     if (!s) { $("sheet-root").innerHTML = ""; return; }
@@ -630,10 +632,13 @@
         <label class="f">Property<select id="tx-property">${propOptions(r.property)}</select></label>
         <label class="f">Notes<input id="tx-notes" value="${esc(r.notes || "")}"></label>
         ${kind === "expense" ? `<label class="f">Receipt</label>
+          <div class="receipt-drop" id="receipt-drop">
           <div class="thumbs" id="thumbs">${thumbsHTML(r)}</div>
           <div class="camrow"><label>📷 Take photo<input class="vh" type="file" accept="image/*" capture="environment" data-file="receipt"></label>
-            <label>🖼️ Choose photo<input class="vh" type="file" accept="image/*,application/pdf,.pdf" data-file="receipt"></label>
-            <label>📄 PDF<input class="vh" type="file" accept="application/pdf,.pdf" data-file="receipt"></label></div>
+            <label>🖼️ Choose photo<input class="vh" type="file" accept="image/*,application/pdf,.pdf" multiple data-file="receipt"></label>
+            <label>📄 PDF<input class="vh" type="file" accept="application/pdf,.pdf" multiple data-file="receipt"></label></div>
+          <p class="muted wide-only receipt-drop-hint">Or drag and drop photos or PDFs here</p>
+          </div>
           <button class="btn secondary" id="ocr-btn" data-action="ocr" style="display:none">🔍 Read the receipt (fills amount, date, vendor)</button>
           <p class="muted" id="ocr-status"></p>` : ""}
         <button class="btn" data-save data-action="save-tx" data-kind="${kind}" data-id="${esc(r.id || "")}">${isNew ? "Save" : "Save changes"}</button>
@@ -659,8 +664,11 @@
   }
   function thumbsHTML(r) {
     const saved = (r.attachments || []).filter((a) => !(S.sheet && S.sheet.removed && S.sheet.removed.includes(a.path)));
-    return saved.map((a) => `<button class="thumb" data-action="view-receipt" data-path="${esc(a.path)}"><span class="lbl">📎 ${esc(a.name)}</span><span class="x" data-action="remove-att" data-path="${esc(a.path)}">✕</span></button>`).join("") +
-      pending.map((p, i) => `<div class="thumb">${p.url ? `<img src="${p.url}" alt="receipt">` : `<span class="lbl">${esc(p.name || "file")}</span>`}${p.ext === "pdf" ? `<span class="lbl">PDF</span>` : ""}<button class="x" data-action="remove-pending" data-idx="${i}">✕</button></div>`).join("");
+    return saved.map((a) => {
+      const label = a.name || (a.path || "").split("/").pop() || "receipt";
+      return `<button type="button" class="thumb" data-action="view-receipt" data-path="${esc(a.path)}"><span class="lbl">📎 ${esc(label)}</span><span class="x" data-action="remove-att" data-path="${esc(a.path)}">✕</span></button>`;
+    }).join("") +
+      pending.map((p, i) => `<button type="button" class="thumb" data-action="view-pending" data-idx="${i}">${p.url ? `<img src="${p.url}" alt="">` : `<span class="lbl">${esc(p.name || "file")}</span>`}${p.ext === "pdf" ? `<span class="lbl">PDF</span>` : ""}<span class="x" data-action="remove-pending" data-idx="${i}">✕</span></button>`).join("");
   }
   function refreshThumbs() {
     const el = $("thumbs");
@@ -735,6 +743,15 @@
         toast(`Photo ready (${Math.round(out.bytes.length / 1024)} KB). It uploads when you save.`);
       }
     } catch (e) { toast(e.message || "Couldn't read that file.", true); }
+  }
+
+  async function addReceiptFiles(files) {
+    const list = [...(files || [])].filter(Boolean);
+    for (const f of list) {
+      const ok = isPdfFile(f) || (f.type || "").startsWith("image/") || /\.(jpe?g|png|gif|webp|heic|heif)$/i.test(f.name || "");
+      if (!ok) { toast(`Skipped ${f.name || "a file"} — drop a photo or PDF.`, true); continue; }
+      await addReceiptFile(f);
+    }
   }
 
   let tessPromise = null;
@@ -911,25 +928,106 @@
     return !!(bytes && bytes.length >= 5 &&
       String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]) === "%PDF-");
   }
-  async function viewReceipt(path) {
-    openSheet({ title: "Receipt", body: () => `<p class="muted" id="rcpt-status"><span class="spinner"></span> Downloading from GitHub…</p><div id="rcpt"></div>` });
+  function ensureViewerStyles() {
+    if ($("rl-receipt-viewer-css")) return;
+    const s = document.createElement("style");
+    s.id = "rl-receipt-viewer-css";
+    s.textContent = ".rcpt-view-back{position:fixed;inset:0;background:rgba(0,0,0,.55);z-index:40;display:flex;align-items:center;justify-content:center;padding:16px}"
+      + ".rcpt-view-sheet{background:var(--bg);width:min(840px,96vw);max-height:92vh;overflow:auto;border-radius:16px;padding:8px 18px 18px;-webkit-overflow-scrolling:touch}"
+      + ".rcpt-view-sheet .pdf-page{width:100%;height:auto;display:block;margin:0 0 12px;background:#fff;border-radius:8px}"
+      + ".receipt-drop{border:2px dashed transparent;border-radius:16px;padding:4px;transition:border-color .15s,background .15s}"
+      + "@media (min-width:900px){.receipt-drop{border-color:var(--line);padding:12px}.receipt-drop.dragover{border-color:var(--green);background:rgba(30,122,78,.1)}.receipt-drop-hint{display:block;margin:8px 0 0;text-align:center}}";
+    document.head.appendChild(s);
+  }
+  function closeReceiptViewer() {
+    revokeReceiptPreview();
+    const root = $("receipt-viewer-root");
+    if (root) root.innerHTML = "";
+  }
+  function openReceiptViewer(title) {
+    ensureViewerStyles();
+    revokeReceiptPreview();
+    let root = $("receipt-viewer-root");
+    if (!root) { root = document.createElement("div"); root.id = "receipt-viewer-root"; document.body.appendChild(root); }
+    root.innerHTML = `<div class="rcpt-view-back" data-action="close-receipt-viewer" id="rcpt-view-back">
+      <div class="rcpt-view-sheet" role="dialog" aria-modal="true" aria-labelledby="rcpt-view-title">
+        <div class="sheet-head"><button type="button" class="linkbtn" data-action="close-receipt-viewer">Close</button>
+          <h2 id="rcpt-view-title">${esc(title || "Receipt")}</h2><span style="width:56px"></span></div>
+        <p class="muted" id="rcpt-view-status"><span class="spinner"></span> Loading…</p>
+        <div id="rcpt-view-body"></div>
+        <p class="toolbar" id="rcpt-view-actions"></p>
+      </div>
+    </div>`;
+  }
+  async function renderPdfPages(bytes, host) {
+    const pdfjs = await loadPdfjs();
+    const pdf = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+    host.innerHTML = "";
+    const width = Math.max(280, Math.min(800, host.clientWidth || (host.parentElement && host.parentElement.clientWidth) || 700));
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      const unscaled = page.getViewport({ scale: 1 });
+      const viewport = page.getViewport({ scale: Math.min(2, width / unscaled.width) });
+      const c = document.createElement("canvas");
+      c.className = "pdf-page";
+      c.width = Math.round(viewport.width);
+      c.height = Math.round(viewport.height);
+      c.setAttribute("data-page", String(i));
+      host.appendChild(c);
+      await page.render({ canvasContext: c.getContext("2d"), viewport }).promise;
+    }
+    return pdf.numPages;
+  }
+  // In-app viewer (pdf.js canvases / <img>). Does not replace the transaction form.
+  async function viewReceipt(path, knownBytes) {
+    const name = String(path || "receipt").split("/").pop();
+    openReceiptViewer(name);
     try {
-      const bytes = await S.ledger.receiptBytes(path);
-      const type = mimeForReceipt(path);
-      const name = path.split("/").pop();
-      if (!bytes || !bytes.length) throw new Error("The receipt file on GitHub is empty.");
+      const bytes = knownBytes || await S.ledger.receiptBytes(path);
+      const type = mimeForReceipt(path || name);
+      if (!bytes || !bytes.length) throw new Error("The receipt file is empty.");
       const url = URL.createObjectURL(new Blob([bytes], { type }));
       receiptPreviewUrl = url;
-      const dl = `<p class="toolbar"><a class="btn secondary" href="${url}" download="${esc(name)}">Download</a></p>`;
-      $("rcpt-status").textContent = name;
+      const status = $("rcpt-view-status"), body = $("rcpt-view-body"), actions = $("rcpt-view-actions");
+      if (!status || !body) return;
+      status.textContent = name;
+      if (actions) actions.innerHTML = `<a class="btn secondary" href="${url}" download="${esc(name)}">Download</a>
+        <button type="button" class="btn secondary" data-action="receipt-open-tab">Open in new tab</button>`;
       if (type === "application/pdf") {
-        $("rcpt").innerHTML = (looksLikePdf(bytes)
-          ? `<iframe class="pdf-frame" src="${url}" title="Receipt PDF"></iframe>`
-          : `<p class="muted">This file doesn't look like a readable PDF. You can still download it and try opening it on this computer.</p>`) + dl;
+        if (!looksLikePdf(bytes)) {
+          body.innerHTML = `<p class="muted">This file doesn't look like a readable PDF. You can still download it and try opening it on this computer.</p>`;
+        } else {
+          body.innerHTML = `<div id="rcpt-pages"><p class="muted">Reading PDF…</p></div>`;
+          const host = $("rcpt-pages");
+          const pages = await renderPdfPages(bytes, host || body);
+          if ($("rcpt-view-status") && $("rcpt-pages")) $("rcpt-view-status").textContent = name + (pages > 1 ? ` · ${pages} pages` : "");
+        }
       } else {
-        $("rcpt").innerHTML = `<img class="full" src="${url}" alt="receipt">${dl}`;
+        body.innerHTML = `<img class="full" id="rcpt-img" src="${url}" alt="receipt">`;
       }
-    } catch (e) { $("rcpt-status").textContent = e.message; }
+    } catch (e) {
+      const status = $("rcpt-view-status");
+      if (status) status.textContent = e.message || "Couldn't open that receipt.";
+    }
+  }
+  function viewPending(idx) {
+    const rec = pending[idx];
+    if (!rec || !rec.bytes) return;
+    const hasExt = /\.[A-Za-z0-9]{1,5}$/.test(rec.name || "");
+    const path = hasExt ? rec.name : `${rec.name || "receipt"}.${rec.ext || "jpg"}`;
+    viewReceipt(path, rec.bytes);
+  }
+  function openReceiptInTab() {
+    const pages = [...document.querySelectorAll("#rcpt-pages canvas")];
+    if (pages.length) {
+      const imgs = pages.map((c) => `<img src="${c.toDataURL("image/jpeg", 0.88)}" style="width:100%;display:block;margin:0 0 8px">`).join("");
+      const title = ($("rcpt-view-title") || {}).textContent || "Receipt";
+      const u = URL.createObjectURL(new Blob([`<!doctype html><title>${esc(title)}</title><body style="margin:0;background:#222">${imgs}</body>`], { type: "text/html" }));
+      window.open(u, "_blank", "noopener");
+      setTimeout(() => URL.revokeObjectURL(u), 60000);
+      return;
+    }
+    if (receiptPreviewUrl) window.open(receiptPreviewUrl, "_blank", "noopener");
   }
 
   async function withLibs() {
@@ -1172,13 +1270,17 @@
     if (S.tab === "export") return exportView();
     return moreView();
   }
+  function versionMismatchBanner() {
+    if (SHELL_VERSION === APP_VERSION) return "";
+    return `<div class="banner bad" data-testid="version-mismatch">This page is a mix of old and new files (page ${esc(SHELL_VERSION || "unknown")}, app ${esc(APP_VERSION)}). Hard-refresh with Ctrl+Shift+R, or wait a minute for the site to update, then reload.</div>`;
+  }
   function render() {
     const ready = S.status === "ready" && S.data;
     const title = TITLES[S.tab] || "Rental Ledger";
     const pill = !navigator.onLine ? `<span class="pill bad">Offline</span>` : S.status === "loading" ? `<span class="pill"><span class="spinner"></span></span>` : S.status === "ready" ? `<span class="pill ok">Live from GitHub</span>` : S.status === "error" ? `<span class="pill bad">Not loaded</span>` : "";
     const active = document.activeElement && document.activeElement.id === "search";
     $("app").innerHTML = `<header class="top"><h1>${esc(title)}</h1>${pill}${S.status !== "setup" ? `<button class="iconbtn" data-action="reload" aria-label="Reload from GitHub">⟳</button>` : ""}</header>
-      <main>${!navigator.onLine && ready ? `<div class="banner bad">You're offline. You're looking at what was loaded earlier; you can't save until you're back online.</div>` : ""}${pageBody()}</main>
+      <main>${versionMismatchBanner()}${!navigator.onLine && ready ? `<div class="banner bad">You're offline. You're looking at what was loaded earlier; you can't save until you're back online.</div>` : ""}${pageBody()}</main>
       ${navHTML()}`;
     if (active) { const s = $("search"); s.focus(); s.setSelectionRange(s.value.length, s.value.length); }
     syncHomeOfficeForm();
@@ -1227,6 +1329,9 @@
     else if (a === "delete-tx") deleteRow(el.dataset.kind === "expense" ? "expenses" : "income", el.dataset.id, el.dataset.kind);
     else if (a === "remove-pending") { pending.splice(Number(el.dataset.idx), 1); refreshThumbs(); }
     else if (a === "view-receipt") viewReceipt(el.dataset.path);
+    else if (a === "view-pending") viewPending(Number(el.dataset.idx));
+    else if (a === "close-receipt-viewer") { if (el.id === "rcpt-view-back" && e.target !== el) return; closeReceiptViewer(); }
+    else if (a === "receipt-open-tab") openReceiptInTab();
     else if (a === "ocr") runOCR();
     else if (a === "rent-cell") rentCell(el.dataset.lease, el.dataset.month);
     else if (a === "save-payment") savePayment(el.dataset.lease, el.dataset.month);
@@ -1268,7 +1373,7 @@
     const t = e.target;
     if (t.dataset.change === "year") { S.year = Number(t.value); render(); }
     else if (t.dataset.change === "prop") { S.prop = t.value; render(); }
-    else if (t.dataset.file === "receipt") { addReceiptFile(t.files[0]); t.value = ""; }
+    else if (t.dataset.file === "receipt" || t.dataset.file === "receipts") { addReceiptFiles(t.files); t.value = ""; }
     else if (t.dataset.file === "workbook") { importWorkbookFile(t.files[0]); t.value = ""; }
     else if (t.id === "scan-file-input") { handleScanFiles(t.files); t.value = ""; }
     else if (t.id === "ho-method") syncHomeOfficeForm();
@@ -1288,6 +1393,34 @@
     if (document.visibilityState === "visible" && S.status === "ready" && !S.sheet && !S.saving) reload(true);
   });
 
-  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+  function receiptDropZone(e) { return e.target && e.target.closest && e.target.closest("#receipt-drop"); }
+  document.addEventListener("dragover", (e) => {
+    const z = receiptDropZone(e);
+    if (!z || !isWide()) return;
+    e.preventDefault();
+    z.classList.add("dragover");
+  });
+  document.addEventListener("dragleave", (e) => {
+    const z = receiptDropZone(e);
+    if (!z) return;
+    if (z.contains(e.relatedTarget)) return;
+    z.classList.remove("dragover");
+  });
+  document.addEventListener("drop", (e) => {
+    const z = receiptDropZone(e);
+    if (!z) return;
+    e.preventDefault();
+    z.classList.remove("dragover");
+    if (!isWide()) return;
+    const files = e.dataTransfer && e.dataTransfer.files;
+    if (files && files.length) addReceiptFiles(files);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && $("rcpt-view-back")) { e.preventDefault(); closeReceiptViewer(); }
+  });
+  ensureViewerStyles();
+  if ("serviceWorker" in navigator && location.protocol === "https:") {
+    navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});
+  }
   connect();
 })();
