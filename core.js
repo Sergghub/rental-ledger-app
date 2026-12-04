@@ -1501,9 +1501,17 @@
     notSeeded: "The repository has no transactions.csv yet. On your PC, open Rental Ledger > Cloud sync and click Upload my ledger first.",
     public: "This repository is PUBLIC. Your ledger and receipts must be in a PRIVATE repository, so the app won't use it. Make it private on GitHub (Settings > General > Danger Zone), then try again.",
   };
+  function asUint8(bytes) {
+    if (!bytes) return new Uint8Array(0);
+    if (bytes instanceof Uint8Array) return bytes;
+    if (bytes instanceof ArrayBuffer) return new Uint8Array(bytes);
+    if (ArrayBuffer.isView(bytes)) return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return new Uint8Array(bytes);
+  }
   function bytesToB64(bytes) {
+    const u8 = asUint8(bytes);
     let s = "";
-    for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
     return btoa(s);
   }
   function b64ToBytes(b64) {
@@ -1511,6 +1519,31 @@
     const out = new Uint8Array(s.length);
     for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
     return out;
+  }
+  function looksLikePdf(bytes) {
+    const u8 = asUint8(bytes);
+    return u8.length >= 5 && u8[0] === 0x25 && u8[1] === 0x50 && u8[2] === 0x44 && u8[3] === 0x46 && u8[4] === 0x2d;
+  }
+  function looksLikeImage(bytes) {
+    const u8 = asUint8(bytes);
+    if (u8.length >= 3 && u8[0] === 0xff && u8[1] === 0xd8 && u8[2] === 0xff) return true;
+    if (u8.length >= 8 && u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4e && u8[3] === 0x47 && u8[4] === 0x0d && u8[5] === 0x0a && u8[6] === 0x1a && u8[7] === 0x0a) return true;
+    if (u8.length >= 6 && u8[0] === 0x47 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x38 && (u8[4] === 0x37 || u8[4] === 0x39) && u8[5] === 0x61) return true;
+    if (u8.length >= 2 && u8[0] === 0x42 && u8[1] === 0x4d) return true;
+    if (u8.length >= 12 && u8[0] === 0x52 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x46
+        && u8[8] === 0x57 && u8[9] === 0x45 && u8[10] === 0x42 && u8[11] === 0x50) return true;
+    if (u8.length >= 12 && u8[4] === 0x66 && u8[5] === 0x74 && u8[6] === 0x79 && u8[7] === 0x70) {
+      const brand = String.fromCharCode(u8[8], u8[9], u8[10], u8[11]).toLowerCase();
+      if (/^(heic|heif|mif1|msf1|heix|hevc|hevx|avif)$/.test(brand)) return true;
+    }
+    return false;
+  }
+  function receiptLooksValid(path, bytes) {
+    const u8 = asUint8(bytes);
+    if (!u8.length) return { ok: false, reason: "empty" };
+    if (/\.pdf$/i.test(path || "")) return looksLikePdf(u8) ? { ok: true, reason: "pdf" } : { ok: false, reason: "invalid-pdf" };
+    if (looksLikeImage(u8) || looksLikePdf(u8)) return { ok: true, reason: looksLikePdf(u8) ? "pdf" : "image" };
+    return { ok: false, reason: "invalid-image" };
   }
   const utf8 = (s) => new TextEncoder().encode(s);
   const fromUtf8 = (b) => new TextDecoder("utf-8").decode(b);
@@ -1627,7 +1660,8 @@
       return { exists: true, sha: String(d.sha || ""), size: Number(d.size || 0) };
     }
     async putFile(rel, bytes, sha, message) {
-      const payload = { message, content: bytesToB64(bytes) };
+      const u8 = asUint8(bytes);
+      const payload = { message, content: bytesToB64(u8) };
       if (this.cfg.branch) payload.branch = this.cfg.branch;
       if (sha) payload.sha = sha;
       const h = this.headers();
@@ -1635,6 +1669,33 @@
       const r = await this.call("PUT", this.url(rel), h, JSON.stringify(payload));
       this.check(r, true);
       return String(((JSON.parse(fromUtf8(r.body)) || {}).content || {}).sha || "");
+    }
+    async putReceipt(rel, bytes, message) {
+      const path = safeReceiptPath(rel);
+      const u8 = asUint8(bytes);
+      if (!u8.length) {
+        throw new SyncError("The receipt has no data, so it wasn't uploaded. Attach the original file again.", "empty-upload");
+      }
+      let sha = null;
+      try {
+        sha = await this.putFile(path, u8, null, message);
+      } catch (e) {
+        if (e.kind !== "conflict") throw e;
+        const st = await this.receiptStat(path);
+        if (st.exists && st.size === u8.length) {
+          const check = receiptLooksValid(path, u8);
+          if (check.ok) return st.sha || "";
+        }
+        sha = await this.putFile(path, u8, st && st.sha, message);
+      }
+      const st = await this.receiptStat(path);
+      if (!st.exists || st.size !== u8.length) {
+        throw new SyncError(
+          `GitHub stored this receipt as ${st.exists ? (st.size + " bytes") : "a missing file"}, but the file is ${u8.length} bytes. It was not added to the log. Attach the original again, or use the desktop app.`,
+          "receipt-verify"
+        );
+      }
+      return sha;
     }
     async deleteFile(rel, sha, message) {
       const payload = { message, sha };
@@ -1706,9 +1767,7 @@
       // 2. receipts first, so the log never points at a file that isn't there
       for (const rc of newReceipts || []) {
         const path = safeReceiptPath(rc.path);
-        try { await this.putFile(path, rc.bytes, null, `Add receipt ${path.split("/").pop()} (${this.cfg.device})`); } catch (e) {
-          if (e.kind !== "conflict") throw e;      // 422: a file with that name exists already (same upload retried)
-        }
+        await this.putReceipt(path, rc.bytes, `Add receipt ${path.split("/").pop()} (${this.cfg.device})`);
       }
       // 3. the ledger files, log last
       for (const n of SYNCED_FILES) {
@@ -1803,7 +1862,7 @@
     depositKeptAmount, depositsHeld, depositsKeptInYear, depositCandidates, convertIncomeToDeposits,
     mileageRateFor, mileageSummary, homeOfficeDeduction, pnl, duplicateKey, findDuplicates, missingProperty, checkEntry,
     rentRoll, cashFlowByMonth, cashOnCash, cashOnCashAll, describe, receiptPathFor,
-    GitHubLedger, fetchTransport, bytesToB64, b64ToBytes, parseReceipt, findAmounts, findDate,
+    GitHubLedger, fetchTransport, bytesToB64, b64ToBytes, asUint8, looksLikePdf, looksLikeImage, receiptLooksValid, parseReceipt, findAmounts, findDate,
     DEFAULT_TAX_RATE, DEFAULT_LAND_PERCENT, DEPRECIATION_YEARS, PROP13_CAP, SCHEDULE_E_LINES, SCHEDULE_E_NOTE,
     cleanProperty, propertyNames, propertiesMissingDetails, depreciableBasis, depreciationForYear, propertyTaxForYear, propertyEstimates,
     scheduleE, taxPropertyNames, taxSafe, taxCsv, taxPackageFiles, taxReceiptPlan, buildPdf, scheduleEPdf,

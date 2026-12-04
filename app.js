@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.4";
+  const APP_VERSION = "2.0.5";
   const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
@@ -49,6 +49,7 @@
     setTimeout(() => URL.revokeObjectURL(url), 2000);
   }
   const isPdfFile = (f) => f && (f.type === "application/pdf" || /\.pdf$/i.test(f.name || ""));
+  const asUint8 = (b) => (RL.asUint8 ? RL.asUint8(b) : (b instanceof Uint8Array ? b : new Uint8Array(b || [])));
 
 
   function loadCfg() {
@@ -368,15 +369,19 @@
     if (rc && rc.running) return `<div class="group">Receipts on GitHub</div>${body}<p class="muted">Checking…</p>`;
     if (rc && rc.error) return `<div class="group">Receipts on GitHub</div>${body}<p class="banner bad">${esc(rc.error)}</p>`;
     if (!rc) return `<div class="group">Receipts on GitHub</div>${body}`;
-    const miss = rc.missing || [], empty = rc.empty || [];
+    const miss = rc.missing || [], empty = rc.empty || [], invalid = rc.invalid || [];
     body += `<p class="muted" style="margin-top:8px">Checked ${rc.checked} file${rc.checked === 1 ? "" : "s"}.</p>`;
-    if (!miss.length && !empty.length) body += `<p class="muted">Every attached receipt is in GitHub and has content.</p>`;
+    if (!miss.length && !empty.length && !invalid.length) body += `<p class="muted">Every attached receipt is in GitHub and looks like a real PDF or photo.</p>`;
+    const fileList = (arr) => `<div class="list">${arr.map((p) => `<div class="item"><div class="main"><div class="t">${esc(attachName(p))}</div><div class="s">${esc(p)}</div></div></div>`).join("")}</div>`;
     if (empty.length) body += `<div class="group">0 bytes in GitHub (${empty.length})</div>
-      <p class="muted">Nothing was stored for these. Re-attach the file here, or if you still have it in Documents\Rental Ledger\receipts, open the desktop app and click Re-upload receipts.</p>
-      <div class="list">${empty.map((p) => `<div class="item"><div class="main"><div class="t">${esc(attachName(p))}</div><div class="s">${esc(p)}</div></div></div>`).join("")}</div>`;
+      <p class="muted">Nothing was stored for these (a previous web upload could empty a PDF after previewing it). Re-attach the original file here. If you still have a good copy in Documents\\Rental Ledger\\receipts, open the desktop app and click Re-upload receipts.</p>
+      ${fileList(empty)}`;
+    if (invalid.length) body += `<div class="group">Unreadable in GitHub (${invalid.length})</div>
+      <p class="muted">These files have data but aren't a readable PDF or photo (for example, a PDF missing the %PDF header). They were likely damaged when uploaded from the web app. Re-attach the original file here. If a good copy is in Documents\\Rental Ledger\\receipts, open the desktop app and click Re-upload receipts to replace the damaged file.</p>
+      ${fileList(invalid)}`;
     if (miss.length) body += `<div class="group">Not in GitHub (${miss.length})</div>
-      <p class="muted">These may only be on your PC. If they're in Documents\Rental Ledger\receipts, open the desktop app and click Re-upload receipts, or attach them again here.</p>
-      <div class="list">${miss.map((p) => `<div class="item"><div class="main"><div class="t">${esc(attachName(p))}</div><div class="s">${esc(p)}</div></div></div>`).join("")}</div>`;
+      <p class="muted">These may only be on your PC. If they're in Documents\\Rental Ledger\\receipts, open the desktop app and click Re-upload receipts, or attach them again here.</p>
+      ${fileList(miss)}`;
     return `<div class="group">Receipts on GitHub</div>${body}`;
   }
   async function checkReceiptsOnGitHub() {
@@ -385,13 +390,17 @@
     render();
     try {
       const paths = [...new Set((S.data.expenses || []).flatMap((r) => (r.attachments || []).map((a) => a.path)).filter(Boolean))];
-      const missing = [], empty = [];
+      const missing = [], empty = [], invalid = [];
       for (const path of paths) {
         const st = await S.ledger.receiptStat(path);
-        if (!st.exists) missing.push(path);
-        else if (!st.size) empty.push(path);
+        if (!st.exists) { missing.push(path); continue; }
+        if (!st.size) { empty.push(path); continue; }
+        let bytes;
+        try { bytes = await S.ledger.receiptBytes(path); }
+        catch (e) { invalid.push(path); continue; }
+        if (!RL.receiptLooksValid(path, bytes).ok) invalid.push(path);
       }
-      S.receiptCheck = { running: false, missing, empty, checked: paths.length };
+      S.receiptCheck = { running: false, missing, empty, invalid, checked: paths.length };
     } catch (e) {
       S.receiptCheck = { running: false, error: e.message };
     }
@@ -726,12 +735,16 @@
       ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height);
       ctx.drawImage(img, 0, 0, c.width, c.height);
       const blob = await new Promise((res) => c.toBlob(res, "image/jpeg", 0.72));
-      return { bytes: new Uint8Array(await blob.arrayBuffer()), url: URL.createObjectURL(blob), canvas: c };
+      if (!blob || !blob.size) throw new Error("That photo couldn't be compressed. Try another image, or attach a PDF.");
+      const bytes = new Uint8Array(await blob.arrayBuffer());
+      if (!bytes.length || !RL.looksLikeImage(bytes)) throw new Error("The compressed photo was empty or unreadable. Try another image.");
+      return { bytes, url: URL.createObjectURL(blob), canvas: c };
     } finally { URL.revokeObjectURL(url); }
   }
   async function renderPdfPreview(bytes) {
     const pdfjs = await loadPdfjs();
-    const pdf = await pdfjs.getDocument({ data: bytes }).promise;
+    // Copy first: pdf.js may transfer/detach the ArrayBuffer, which would empty the bytes we upload.
+    const pdf = await pdfjs.getDocument({ data: asUint8(bytes).slice() }).promise;
     let text = "";
     for (let i = 1; i <= pdf.numPages; i++) {
       const page = await pdf.getPage(i);
@@ -761,8 +774,10 @@
     if (!file) return;
     try {
       if (isPdfFile(file)) {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const preview = await renderPdfPreview(bytes);
+        const source = new Uint8Array(await file.arrayBuffer());
+        const bytes = source.slice(); // keep a copy: preview uses pdf.js, which may detach source
+        const preview = await renderPdfPreview(source);
+        if (!bytes.length) throw new Error("The PDF was empty after reading it. Please try attaching it again.");
         const substantial = preview.text.replace(/\s+/g, " ").trim().length >= 30;
         const method = substantial ? "pdf-text" : "pdf-ocr";
         pending.push({ bytes, url: preview.url, canvas: preview.canvas, ext: "pdf", name: file.name, pdfText: preview.text, method });
@@ -963,8 +978,7 @@
     return "image/jpeg";
   }
   function looksLikePdf(bytes) {
-    return !!(bytes && bytes.length >= 5 &&
-      String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3], bytes[4]) === "%PDF-");
+    return RL.looksLikePdf(bytes);
   }
   function ensureViewerStyles() {
     if ($("rl-receipt-viewer-css")) return;
@@ -1205,8 +1219,10 @@
     try {
       const file = item.file;
       if (isPdfFile(file)) {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        const preview = await renderPdfPreview(bytes);
+        const source = new Uint8Array(await file.arrayBuffer());
+        const bytes = source.slice();
+        const preview = await renderPdfPreview(source);
+        if (!bytes.length) throw new Error("The PDF was empty after reading it. Please try attaching it again.");
         item.preview = preview.url;
         item.pending = { bytes, url: preview.url, canvas: preview.canvas, ext: "pdf", name: file.name };
         const substantial = preview.text.replace(/\s+/g, " ").trim().length >= 30;
