@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.7";
+  const APP_VERSION = "2.0.8";
   const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
@@ -272,14 +272,83 @@
     if (h.length < 2) return "";
     return `<details class="mv-history"><summary>Past values (${history.length})</summary>${h.map((x) => `<div class="r"><span>${esc(x.date)}${x.source ? ` <span class="note">${esc(x.source)}</span>` : ""}</span><span>${fmt.format(x.amount)}</span></div>`).join("")}</details>`;
   }
+  // Home KPI / market-tile callouts (2.0.8). Texts match how core.js actually computes each figure.
+  function filterScope(prop) { return prop || "all properties"; }
+  function kpiInfoBtn(label) {
+    return `<button type="button" class="kpi-info" tabindex="-1" aria-label="About ${esc(label)}"><span aria-hidden="true">i</span></button>`;
+  }
+  function kpiHelpHTML(tag, className, key, label, inner, title, body, fact) {
+    const id = "kpi-desc-" + key;
+    const desc = [title, body, fact].filter(Boolean).join(" ");
+    return `<${tag} class="${className} kpi-help" tabindex="0" data-kpi="${esc(key)}" data-help-title="${esc(title)}" data-help-body="${esc(body)}" data-help-fact="${esc(fact || "")}" aria-describedby="${id}">
+      ${inner}
+      <span id="${id}" class="vh kpi-desc">${esc(desc)}</span>
+    </${tag}>`;
+  }
+  function kpiTileHTML(key, label, valueHTML, valueClass, title, body, fact) {
+    const inner = `<div class="l">${esc(label)} ${kpiInfoBtn(label)}</div><div class="v ${valueClass || ""}">${valueHTML}</div>`;
+    return kpiHelpHTML("div", "kpi", key, label, inner, title, body, fact);
+  }
+  function incomeHelp(p) {
+    const body = `Income recorded in ${p.year} for ${filterScope(p.property)}. It includes rent and other income you entered, plus any security deposits you kept this year. Held security deposits are a liability and are not included.`;
+    const bits = [];
+    if (p.depositsKept) bits.push(`Includes ${fmt.format(p.depositsKept)} of deposits kept.`);
+    if (p.depositsHeld) bits.push(`Held at year-end: ${fmt.format(p.depositsHeld)} (not included).`);
+    return { title: "Income", body, fact: bits.join(" ") };
+  }
+  function expensesHelp(p) {
+    const body = `Expenses recorded in ${p.year} for ${filterScope(p.property)}. Standard mileage is included here. The home-office deduction is included only when you are viewing all properties. The 27.5-year depreciation estimate is not included until you record it as an expense.`;
+    const bits = [];
+    if (p.mileage && p.mileage.deduction) bits.push(`Includes mileage ${fmt.format(p.mileage.deduction)}.`);
+    if (p.homeOffice && p.homeOffice.amount) bits.push(`Includes home office ${fmt.format(p.homeOffice.amount)}.`);
+    return { title: "Expenses", body, fact: bits.join(" ") };
+  }
+  function netHelp(p) {
+    const body = `Profit and loss for ${p.year} for ${filterScope(p.property)}: income minus expenses. Kept deposits, mileage and (on all properties) home office are included. Held deposits are left out, and estimated depreciation is not in this net until you record it.`;
+    return { title: "Net (P&L)", body, fact: `Income ${fmt.format(p.totalIncome)} − Expenses ${fmt.format(p.totalExpenses)}.` };
+  }
+  function cocHelp(coc) {
+    const body = `Annual pre-tax cash flow divided by the cash you invested (down payment, closing and rehab), for ${S.year} and ${filterScope(S.prop)}. Cash flow is income including kept deposits, minus cash expenses — mileage, home office and depreciation are left out. If a monthly mortgage payment is entered, it is subtracted for each month of the year up to this month (for a single property, in place of Mortgage interest, so principal is counted too).`;
+    const fact = coc.cashOnCash == null
+      ? "Add cash invested under Properties to see the percentage."
+      : `Net cash flow ${fmt.format(coc.netCashFlow)} ÷ cash invested ${fmt.format(coc.cashInvested)}${coc.debtService ? `, after ${fmt.format(coc.debtService)} of mortgage payments` : ""}.`;
+    return { title: "Cash-on-cash", body, fact };
+  }
+  function marketValueHelp(m) {
+    const body = `The market value you entered for ${m.name} under Properties (for example from Zillow, Redfin or Realtor.com). It is your estimate and is not booked in the P&L or tax package.`;
+    const fact = [m.asOf ? `As of ${m.asOf}` : "", m.source || ""].filter(Boolean).join(" · ");
+    return { title: "Market value", body, fact };
+  }
+  function gainHelp(m) {
+    const price = r2safe(m.marketValue - m.gain);
+    const body = `How much the market value of ${m.name} has changed since you bought it: current market value minus the purchase price.`;
+    return { title: "Since purchase", body, fact: `${fmt.format(m.marketValue)} − purchase ${fmt.format(price)}.` };
+  }
+  function equityHelp(m) {
+    const body = `What's left after the loan on ${m.name}: the market value minus the mortgage balance you entered under Properties.`;
+    return { title: "Equity", body, fact: `${fmt.format(m.marketValue)} − mortgage ${fmt.format(m.mortgageBalance)}.` };
+  }
+  function ltvHelp(m) {
+    const body = `How much of ${m.name} is still financed: the mortgage balance divided by the market value.`;
+    return { title: "Loan-to-value", body, fact: `${fmt.format(m.mortgageBalance)} owed ÷ ${fmt.format(m.marketValue)}.` };
+  }
+  function roeHelp(m) {
+    const body = `The ${S.year} pre-tax cash return on the equity in ${m.name}: the same net cash flow used for cash-on-cash, divided by equity. Mileage, home office and depreciation are left out of that cash flow; mortgage payments are subtracted when entered.`;
+    return { title: "Return on equity", body, fact: `Net cash flow ${fmt.format(m.netCashFlow)} ÷ equity ${fmt.format(m.equity)}.` };
+  }
+  const r2safe = (x) => Math.round((Number(x) + 1e-9) * 100) / 100;
   // Home: one row of tiles per property. Tiles whose inputs are missing are left out.
   function marketTilesHTML(m) {
-    const tile = (l, v, sub, cls) => `<div class="mv-tile"><div class="l">${l}</div><div class="v ${cls || ""}">${v}</div>${sub ? `<div class="s">${sub}</div>` : ""}</div>`;
-    const tiles = [tile("Market value", fmt.format(m.marketValue), m.asOf ? `as of ${esc(m.asOf)}${m.source ? ` · ${esc(m.source)}` : ""}` : esc(m.source))];
-    if (m.gain != null) tiles.push(tile("Since purchase", `${m.gain >= 0 ? "+" : "−"}${fmt.format(Math.abs(m.gain))}`, `${m.gainPercent >= 0 ? "+" : "−"}${pct(Math.abs(m.gainPercent))}`, m.gain < 0 ? "neg" : "pos"));
-    if (m.equity != null) tiles.push(tile("Equity", fmt.format(m.equity), "value − mortgage balance"));
-    if (m.loanToValue != null) tiles.push(tile("Loan-to-value", pct(m.loanToValue), `${fmt.format(m.mortgageBalance)} owed`));
-    if (m.returnOnEquity != null) tiles.push(tile(`Return on equity`, pct(m.returnOnEquity), `${S.year} net cash flow ÷ equity`, m.returnOnEquity < 0 ? "neg" : ""));
+    const slug = String(m.name || "prop").toLowerCase().replace(/[^a-z0-9]+/g, "-");
+    const tile = (key, l, v, sub, cls, help) => {
+      const inner = `<div class="l">${esc(l)} ${kpiInfoBtn(l)}</div><div class="v ${cls || ""}">${v}</div>${sub ? `<div class="s">${sub}</div>` : ""}`;
+      return kpiHelpHTML("div", "mv-tile", `${key}-${slug}`, l, inner, help.title, help.body, help.fact);
+    };
+    const tiles = [tile("mv", "Market value", fmt.format(m.marketValue), m.asOf ? `as of ${esc(m.asOf)}${m.source ? ` · ${esc(m.source)}` : ""}` : esc(m.source), "", marketValueHelp(m))];
+    if (m.gain != null) tiles.push(tile("gain", "Since purchase", `${m.gain >= 0 ? "+" : "−"}${fmt.format(Math.abs(m.gain))}`, `${m.gainPercent >= 0 ? "+" : "−"}${pct(Math.abs(m.gainPercent))}`, m.gain < 0 ? "neg" : "pos", gainHelp(m)));
+    if (m.equity != null) tiles.push(tile("equity", "Equity", fmt.format(m.equity), "value − mortgage balance", "", equityHelp(m)));
+    if (m.loanToValue != null) tiles.push(tile("ltv", "Loan-to-value", pct(m.loanToValue), `${fmt.format(m.mortgageBalance)} owed`, "", ltvHelp(m)));
+    if (m.returnOnEquity != null) tiles.push(tile("roe", "Return on equity", pct(m.returnOnEquity), `${S.year} net cash flow ÷ equity`, m.returnOnEquity < 0 ? "neg" : "", roeHelp(m)));
     return `<div class="mv-tiles">${tiles.join("")}</div>`;
   }
   function marketHomeHTML() {
@@ -303,10 +372,10 @@
       ${n ? `<button class="banner" style="width:100%;text-align:left;border:none;font:inherit;color:inherit" data-action="goto" data-tab="checks">⚠️ <b>${n} thing${n === 1 ? "" : "s"} to check</b> — possible duplicates, missing property, or deposits recorded as income. Tap to review.</button>` : ""}
       ${missingPropsBanner()}
       <div class="kpis">
-        <div class="kpi"><div class="l">Income</div><div class="v pos">${fmt.format(p.totalIncome)}</div></div>
-        <div class="kpi"><div class="l">Expenses</div><div class="v neg">${fmt.format(p.totalExpenses)}</div></div>
-        <div class="kpi"><div class="l">Net (P&amp;L)</div><div class="v">${fmt.format(p.net)}</div></div>
-        <div class="kpi"><div class="l">Cash-on-cash</div><div class="v">${coc.cashOnCash == null ? `<span class="muted" style="font-size:.8rem">Add cash invested under Properties</span>` : coc.cashOnCash.toFixed(1) + "%"}</div></div>
+        ${(() => { const h = incomeHelp(p); return kpiTileHTML("income", "Income", fmt.format(p.totalIncome), "pos", h.title, h.body, h.fact); })()}
+        ${(() => { const h = expensesHelp(p); return kpiTileHTML("expenses", "Expenses", fmt.format(p.totalExpenses), "neg", h.title, h.body, h.fact); })()}
+        ${(() => { const h = netHelp(p); return kpiTileHTML("net", "Net (P&L)", fmt.format(p.net), "", h.title, h.body, h.fact); })()}
+        ${(() => { const h = cocHelp(coc); return kpiTileHTML("coc", "Cash-on-cash", coc.cashOnCash == null ? `<span class="muted" style="font-size:.8rem">Add cash invested under Properties</span>` : coc.cashOnCash.toFixed(1) + "%", "", h.title, h.body, h.fact); })()}
       </div>
       <div class="card"><h2>Monthly cash flow · ${S.year}</h2>${chartSVG(flow)}
         <p class="muted">Cash only. Net cash flow ${fmt.format(coc.netCashFlow)}${coc.debtService ? ` after ${fmt.format(coc.debtService)} of mortgage payments` : ""}.</p></div>
@@ -1421,6 +1490,7 @@
     return `<div class="banner bad" data-testid="version-mismatch">This page is a mix of old and new files (page ${esc(SHELL_VERSION || "unknown")}, app ${esc(APP_VERSION)}). Hard-refresh with Ctrl+Shift+R, or wait a minute for the site to update, then reload.</div>`;
   }
   function render() {
+    hideKpiHelp();
     const ready = S.status === "ready" && S.data;
     const title = TITLES[S.tab] || "Rental Ledger";
     const pill = !navigator.onLine ? `<span class="pill bad">Offline</span>` : S.status === "loading" ? `<span class="pill"><span class="spinner"></span></span>` : S.status === "ready" ? `<span class="pill ok">Live from GitHub</span>` : S.status === "error" ? `<span class="pill bad">Not loaded</span>` : "";
@@ -1563,6 +1633,72 @@
     if (files && files.length) addReceiptFiles(files);
   });
 
+  /* ---------------------------------------------------------------- Home KPI callouts (2.0.8) */
+  let kpiHelpTile = null;
+  function kpiCalloutEl() {
+    let tip = $("kpi-callout");
+    if (!tip) {
+      tip = document.createElement("div");
+      tip.id = "kpi-callout";
+      tip.className = "kpi-callout chart-tooltip";
+      tip.hidden = true;
+      tip.setAttribute("role", "tooltip");
+      tip.setAttribute("aria-hidden", "true");
+      tip.innerHTML = `<div class="kpi-arrow" aria-hidden="true"></div><div class="tip-h"></div><div class="tip-body"></div><div class="tip-row on"></div>`;
+      document.body.appendChild(tip);
+    }
+    return tip;
+  }
+  function hideKpiHelp() {
+    const tip = $("kpi-callout");
+    if (tip) tip.hidden = true;
+    document.querySelectorAll(".kpi-help.is-hover").forEach((el) => el.classList.remove("is-hover"));
+    kpiHelpTile = null;
+  }
+  function positionKpiCallout(tile, tip) {
+    tip.hidden = false;
+    tip.style.left = "0px";
+    tip.style.top = "0px";
+    const pad = 8, gap = 10;
+    const br = tile.getBoundingClientRect();
+    const tr = tip.getBoundingClientRect();
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const main = document.querySelector("main");
+    const minLeft = Math.max(pad, main ? main.getBoundingClientRect().left : pad);
+    const spaceBelow = vh - br.bottom - pad, spaceAbove = br.top - pad;
+    const placeBelow = spaceBelow >= tr.height + gap || spaceBelow >= spaceAbove;
+    let top = placeBelow ? br.bottom + gap : br.top - tr.height - gap;
+    let left = br.left + br.width / 2 - tr.width / 2;
+    left = Math.max(minLeft, Math.min(left, vw - tr.width - pad));
+    top = Math.max(pad, Math.min(top, vh - tr.height - pad));
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+    tip.dataset.place = placeBelow ? "below" : "above";
+    const arrow = tip.querySelector(".kpi-arrow");
+    if (arrow) {
+      const ax = br.left + br.width / 2 - left;
+      arrow.style.left = Math.max(14, Math.min(ax, tr.width - 14)) + "px";
+    }
+  }
+  function showKpiHelp(tile) {
+    if (!tile) return;
+    hideChartTips();
+    document.querySelectorAll(".kpi-help.is-hover").forEach((el) => { if (el !== tile) el.classList.remove("is-hover"); });
+    tile.classList.add("is-hover");
+    kpiHelpTile = tile;
+    const tip = kpiCalloutEl();
+    const title = tile.dataset.helpTitle || "About this figure";
+    const body = tile.dataset.helpBody || "";
+    const fact = tile.dataset.helpFact || "";
+    tip.querySelector(".tip-h").textContent = title;
+    tip.querySelector(".tip-body").textContent = body;
+    const row = tip.querySelector(".tip-row");
+    row.innerHTML = fact ? fact.split(/(?<=\.)\s+/).filter(Boolean).map((s) => esc(s)).join("<br>") : "";
+    row.hidden = !fact;
+    positionKpiCallout(tile, tip);
+  }
+  function kpiHelpTarget(el) { return el && el.closest && el.closest(".kpi-help"); }
+
   function positionChartTip(host, tip, anchor, clientX, clientY) {
     tip.hidden = false;
     const hr = host.getBoundingClientRect();
@@ -1594,6 +1730,7 @@
   function showCashFlowTip(col, bar, ev) {
     const host = col.closest(".chart-wrap");
     if (!host) return;
+    hideKpiHelp();
     hideChartTips(host);
     host.querySelectorAll(".is-hover").forEach((el) => el.classList.remove("is-hover"));
     col.classList.add("is-hover");
@@ -1610,6 +1747,7 @@
   function showCategoryTip(row, ev) {
     const host = row.closest(".bars");
     if (!host) return;
+    hideKpiHelp();
     hideChartTips(host);
     host.querySelectorAll(".is-hover").forEach((el) => el.classList.remove("is-hover"));
     row.classList.add("is-hover");
@@ -1635,9 +1773,13 @@
   document.addEventListener("pointerover", (e) => {
     if (e.pointerType === "touch") return;
     const t = chartTarget(e.target);
-    if (!t) return;
-    if (t.kind === "cash") showCashFlowTip(t.col, t.bar, e);
-    else showCategoryTip(t.row, e);
+    if (t) {
+      if (t.kind === "cash") showCashFlowTip(t.col, t.bar, e);
+      else showCategoryTip(t.row, e);
+      return;
+    }
+    const kpi = kpiHelpTarget(e.target);
+    if (kpi) showKpiHelp(kpi);
   });
   document.addEventListener("pointermove", (e) => {
     if (e.pointerType === "touch") return;
@@ -1648,6 +1790,12 @@
   });
   document.addEventListener("pointerout", (e) => {
     if (e.pointerType === "touch") return;
+    const kpi = kpiHelpTarget(e.target);
+    if (kpi) {
+      const next = e.relatedTarget;
+      if (next && kpi.contains(next)) return;
+      hideKpiHelp();
+    }
     const host = e.target.closest && e.target.closest(".chart-wrap, .bars");
     if (!host) return;
     const next = e.relatedTarget;
@@ -1663,15 +1811,30 @@
       else showCategoryTip(t.row, e);
       return;
     }
+    const kpi = kpiHelpTarget(e.target);
+    if (kpi) { hideChartTips(); showKpiHelp(kpi); return; }
     hideChartTips();
+    hideKpiHelp();
   });
   document.addEventListener("focusin", (e) => {
     const t = chartTarget(e.target);
-    if (!t) return;
-    if (t.kind === "cash") showCashFlowTip(t.col, t.bar, e);
-    else showCategoryTip(t.row, e);
+    if (t) {
+      if (t.kind === "cash") showCashFlowTip(t.col, t.bar, e);
+      else showCategoryTip(t.row, e);
+      return;
+    }
+    const kpi = kpiHelpTarget(e.target);
+    if (kpi) showKpiHelp(kpi);
   });
   document.addEventListener("focusout", (e) => {
+    const kpi = kpiHelpTarget(e.target);
+    if (kpi) {
+      const next = e.relatedTarget;
+      if (next && kpi.contains(next)) return;
+      // Keep the callout if focus is moving to nothing but a pointer is still over the tile (hover).
+      if (next && kpiHelpTarget(next)) return;
+      hideKpiHelp();
+    }
     const host = e.target.closest && e.target.closest(".chart-wrap, .bars");
     if (!host) return;
     const next = e.relatedTarget;
@@ -1682,7 +1845,10 @@
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && $("rcpt-view-back")) { e.preventDefault(); closeReceiptViewer(); }
+    else if (e.key === "Escape") { hideKpiHelp(); hideChartTips(); }
   });
+  window.addEventListener("scroll", () => { if (kpiHelpTile && document.body.contains(kpiHelpTile)) positionKpiCallout(kpiHelpTile, kpiCalloutEl()); else hideKpiHelp(); }, true);
+  window.addEventListener("resize", () => { if (kpiHelpTile && document.body.contains(kpiHelpTile)) positionKpiCallout(kpiHelpTile, kpiCalloutEl()); else hideKpiHelp(); });
   ensureViewerStyles();
   if ("serviceWorker" in navigator && location.protocol === "https:") {
     navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {});

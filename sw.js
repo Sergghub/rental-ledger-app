@@ -1,6 +1,6 @@
 /* Rental Ledger service worker: caches the app itself (so it opens offline and shows a clear message).
    Your ledger is never cached: requests to GitHub always go to the network. */
-const VERSION = "rl-mobile-2.0.7";
+const VERSION = "rl-mobile-2.0.8";
 const SHELL = ["./", "index.html", "app.js", "core.js", "manifest.webmanifest", "icon-192.png", "icon-512.png", "apple-touch-icon.png"];
 const SHELL_NAMES = new Set(["", "index.html", "app.js", "core.js", "sw.js", "manifest.webmanifest"]);
 

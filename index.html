@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="rl-version" content="2.0.7">
+<meta name="rl-version" content="2.0.8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://api.github.com https://cdn.jsdelivr.net data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'self' blob:; object-src 'self' blob:">
 <meta name="referrer" content="no-referrer">
@@ -67,7 +67,7 @@
   .group { font-size: .78rem; font-weight: 700; color: var(--ink-soft); text-transform: uppercase; margin: 16px 4px 0; }
   .stmt .r { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px dashed var(--line); font-size: .92rem; gap: 10px; }
   .stmt .r span:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  /* market value (2.0.7) */
+  /* market value (2.0.8) */
   .sparkline { display: block; flex: none; max-width: 45%; height: auto; }
   .market-card .mv-prop + .mv-prop { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
   .mv-history { margin-top: 8px; font-size: .88rem; }
@@ -79,6 +79,17 @@
   .mv-tile .l { font-size: .7rem; font-weight: 700; color: var(--ink-soft); text-transform: uppercase; letter-spacing: .03em; }
   .mv-tile .v { font-size: 1.1rem; font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mv-tile .s { font-size: .74rem; color: var(--ink-soft); margin-top: 2px; }
+  /* Home KPI callouts (2.0.8) */
+  .kpi-help { cursor: help; position: relative; }
+  .kpi-help.is-hover { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .kpi-info {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 1.15rem; height: 1.15rem; margin-left: 4px; padding: 0;
+    border-radius: 99px; border: 1.5px solid currentColor; background: transparent;
+    color: inherit; font: 700 .65rem/1 ui-sans-serif, system-ui, sans-serif;
+    opacity: .65; vertical-align: 1px; cursor: help; position: relative;
+  }
+  .kpi-info::before { content: ""; position: absolute; inset: -8px; }
   .stmt .tot { font-weight: 800; border-bottom: 0; }
   .stmt .sec { font-size: .74rem; font-weight: 800; text-transform: uppercase; color: var(--ink-soft); margin-top: 12px; }
   .note { font-size: .78rem; color: var(--ink-soft); display: block; }
@@ -119,6 +130,19 @@
   .chart-tooltip .tip-h { font-weight: 800; margin-bottom: 4px; }
   .chart-tooltip .tip-row { display: flex; justify-content: space-between; gap: 18px; }
   .chart-tooltip .tip-row.on { font-weight: 800; }
+  .kpi-callout.chart-tooltip {
+    position: fixed; z-index: 40; min-width: 200px;
+    max-width: min(340px, calc(100vw - 16px));
+    white-space: normal; pointer-events: none;
+  }
+  .kpi-callout .tip-body { margin: 0; }
+  .kpi-callout .tip-row { margin-top: 6px; font-weight: 800; white-space: normal; display: block; }
+  .kpi-callout .kpi-arrow {
+    position: absolute; width: 10px; height: 10px; margin-left: -5px;
+    background: var(--ink); transform: rotate(45deg);
+  }
+  .kpi-callout[data-place="below"] .kpi-arrow { top: -4px; }
+  .kpi-callout[data-place="above"] .kpi-arrow { bottom: -4px; }
   .chart-bar, .bars .b { cursor: pointer; }
   .chart-col.is-hover .chart-hit { fill: currentColor; fill-opacity: .08; }
   .chart-bar.is-hover { filter: brightness(1.12); stroke: var(--ink); stroke-width: 1.2; stroke-opacity: .5; }
@@ -199,7 +223,7 @@
 <div id="sheet-root"></div>
 <div id="receipt-viewer-root"></div>
 <div id="toast-root"></div>
-<script src="core.js?v=2.0.7"></script>
-<script src="app.js?v=2.0.7"></script>
+<script src="core.js?v=2.0.8"></script>
+<script src="app.js?v=2.0.8"></script>
 </body>
 </html>
