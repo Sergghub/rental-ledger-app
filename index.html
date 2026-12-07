@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="rl-version" content="2.0.5">
+<meta name="rl-version" content="2.0.7">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://api.github.com https://cdn.jsdelivr.net data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'self' blob:; object-src 'self' blob:">
 <meta name="referrer" content="no-referrer">
@@ -67,6 +67,18 @@
   .group { font-size: .78rem; font-weight: 700; color: var(--ink-soft); text-transform: uppercase; margin: 16px 4px 0; }
   .stmt .r { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px dashed var(--line); font-size: .92rem; gap: 10px; }
   .stmt .r span:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  /* market value (2.0.7) */
+  .sparkline { display: block; flex: none; max-width: 45%; height: auto; }
+  .market-card .mv-prop + .mv-prop { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+  .mv-history { margin-top: 8px; font-size: .88rem; }
+  .mv-history summary { cursor: pointer; color: var(--ink-soft); padding: 4px 0; }
+  .mv-history .r { display: flex; justify-content: space-between; padding: 4px 0; border-bottom: 1px dashed var(--line); gap: 10px; }
+  .form-sub { font-size: .95rem; margin: 16px 0 6px; }
+  .mv-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 8px 0 4px; }
+  .mv-tile { background: var(--chip); border-radius: 12px; padding: 10px 12px; min-width: 0; }
+  .mv-tile .l { font-size: .7rem; font-weight: 700; color: var(--ink-soft); text-transform: uppercase; letter-spacing: .03em; }
+  .mv-tile .v { font-size: 1.1rem; font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mv-tile .s { font-size: .74rem; color: var(--ink-soft); margin-top: 2px; }
   .stmt .tot { font-weight: 800; border-bottom: 0; }
   .stmt .sec { font-size: .74rem; font-weight: 800; text-transform: uppercase; color: var(--ink-soft); margin-top: 12px; }
   .note { font-size: .78rem; color: var(--ink-soft); display: block; }
@@ -95,7 +107,22 @@
   .m.unpaid { background: rgba(169,59,42,.24); } .m.due { background: var(--chip); } .m.none { opacity: .3; }
   .legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: .74rem; color: var(--ink-soft); margin-top: 8px; }
   .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
-  svg.chart { width: 100%; height: auto; display: block; }
+  svg.chart { width: 100%; height: auto; display: block; overflow: visible; }
+  .chart-wrap, .bars { position: relative; }
+  .chart-tooltip {
+    position: absolute; z-index: 6; min-width: 168px; max-width: calc(100% - 8px);
+    background: var(--ink); color: var(--bg); border-radius: 10px; padding: 8px 10px;
+    font-size: .78rem; line-height: 1.4; box-shadow: 0 6px 18px rgba(0,0,0,.22);
+    pointer-events: none; white-space: nowrap;
+  }
+  .chart-tooltip[hidden] { display: none !important; }
+  .chart-tooltip .tip-h { font-weight: 800; margin-bottom: 4px; }
+  .chart-tooltip .tip-row { display: flex; justify-content: space-between; gap: 18px; }
+  .chart-tooltip .tip-row.on { font-weight: 800; }
+  .chart-bar, .bars .b { cursor: pointer; }
+  .chart-col.is-hover .chart-hit { fill: currentColor; fill-opacity: .08; }
+  .chart-bar.is-hover { filter: brightness(1.12); stroke: var(--ink); stroke-width: 1.2; stroke-opacity: .5; }
+  .bars .b.is-hover .track { outline: 2px solid var(--accent); outline-offset: 2px; }
   .bars .b { display: grid; grid-template-columns: 1fr auto; gap: 2px 8px; font-size: .84rem; margin: 6px 0; }
   .bars .track { grid-column: 1 / -1; height: 8px; border-radius: 6px; background: var(--chip); overflow: hidden; }
   .bars .fill { display: block; height: 100%; background: var(--accent); border-radius: 6px; }
@@ -172,7 +199,7 @@
 <div id="sheet-root"></div>
 <div id="receipt-viewer-root"></div>
 <div id="toast-root"></div>
-<script src="core.js?v=2.0.5"></script>
-<script src="app.js?v=2.0.5"></script>
+<script src="core.js?v=2.0.7"></script>
+<script src="app.js?v=2.0.7"></script>
 </body>
 </html>

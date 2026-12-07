@@ -15,6 +15,9 @@
   const HEADERS = ["ID", "Type", "Date", "Property", "Vendor or Source", "Category", "Amount",
     "Notes", "Source", "Receipts", "Period"];
   const PROPERTY_MONEY_FIELDS = ["cashInvested", "mortgageBalance", "mortgageRate", "mortgagePayment"];
+  // Market value (optional, 2.0.7). Written only when a property has one, so older files round-trip unchanged.
+  const MARKET_FIELDS = ["marketValue", "marketValueDate", "marketValueSource", "marketValueHistory"];
+  const MARKET_SOURCE_MAX = 80, MARKET_HISTORY_MAX = 120;
   const RECEIPT_SEP = ";";
   const RECEIPTS_DIR = "receipts";
 
@@ -347,6 +350,37 @@
 
   /* ---------------------------------------------------------------- properties.json */
   function optFloat(v) { return v === "" || v === null || v === undefined ? "" : parseAmount(v); }
+  // Python: " ".join(str(v).split())[:80]
+  function marketSource(v) {
+    const s = String(v == null ? "" : v).split(/[\s\x1c-\x1f\x85]+/).filter(Boolean).join(" ");
+    return Array.from(s).slice(0, MARKET_SOURCE_MAX).join("");
+  }
+  // Same rules as store.clean_market: the current value is also kept in the history (one entry per
+  // date; the current value wins for its date). Bad history entries are dropped, not fatal.
+  function cleanMarket(p) {
+    let mv = "";
+    const raw = p.marketValue;
+    if (!(raw === "" || raw === null || raw === undefined)) {
+      try { mv = parseAmount(raw); } catch (e) { throw new LedgerError(`The market value for ${strip(p.name) || "a property"} is not a number.`); }
+      if (!isFinite(mv)) throw new LedgerError(`The market value for ${strip(p.name) || "a property"} is not a number.`);
+      if (mv < 0) throw new LedgerError("A market value can't be negative.");
+    }
+    const date = normalizeDate(p.marketValueDate) || "";
+    const source = marketSource(p.marketValueSource);
+    const byDate = new Map();
+    for (const h of Array.isArray(p.marketValueHistory) ? p.marketValueHistory : []) {
+      if (!h || typeof h !== "object" || Array.isArray(h)) continue;
+      const d = normalizeDate(h.date);
+      if (!d || h.amount === "" || h.amount === null || h.amount === undefined) continue;
+      let a;
+      try { a = parseAmount(h.amount); } catch (e) { continue; }
+      if (!isFinite(a) || a < 0) continue;
+      byDate.set(d, { date: d, amount: a, source: marketSource(h.source) });
+    }
+    if (mv !== "" && date) byDate.set(date, { date, amount: mv, source });
+    const history = [...byDate.keys()].sort().map((k) => byDate.get(k)).slice(-MARKET_HISTORY_MAX);
+    return { marketValue: mv, marketValueDate: date, marketValueSource: source, marketValueHistory: history };
+  }
   function propertiesFromText(text) {
     if (!strip(text)) return { taxRatePercent: DEFAULT_TAX_RATE, properties: [] };
     let data;
@@ -358,6 +392,7 @@
       const rec = { id: String(p.id || newId()), name: strip(p.name), purchaseDate: normalizeDate(p.purchaseDate) || "",
         purchasePrice: parseAmount(p.purchasePrice || 0), landValue: optFloat(p.landValue) };
       PROPERTY_MONEY_FIELDS.forEach((k) => { rec[k] = optFloat(p[k]); });
+      Object.assign(rec, cleanMarket(p));
       props.push(rec);
     }
     let rate = data.taxRatePercent === undefined ? DEFAULT_TAX_RATE : Number(data.taxRatePercent);
@@ -368,6 +403,13 @@
     const clean = [...properties].sort((a, b) => cmp(a.name.toLowerCase(), b.name.toLowerCase())).map((p) => {
       const o = { id: p.id, name: p.name, purchaseDate: p.purchaseDate || "", purchasePrice: p.purchasePrice ?? 0, landValue: p.landValue ?? "" };
       PROPERTY_MONEY_FIELDS.forEach((k) => { o[k] = p[k] ?? ""; });
+      const hist = Array.isArray(p.marketValueHistory) ? p.marketValueHistory : [];
+      if (!(p.marketValue === "" || p.marketValue == null) || hist.length) {
+        o.marketValue = p.marketValue ?? "";
+        o.marketValueDate = p.marketValueDate || "";
+        o.marketValueSource = p.marketValueSource || "";
+        o.marketValueHistory = hist.map((h) => ({ date: h.date, amount: h.amount, source: h.source || "" }));
+      }
       return o;
     });
     return pyDumps({ taxRatePercent: taxRate, properties: clean }, true) + "\n";
@@ -944,7 +986,35 @@
     if (purchasePrice < 0) throw new LedgerError("The purchase price can't be negative.");
     const rec = { id: String(p.id || newId()), name, purchaseDate, purchasePrice, landValue: optFloat(p.landValue) };
     PROPERTY_MONEY_FIELDS.forEach((k) => { rec[k] = optFloat(p[k]); });
+    Object.assign(rec, cleanMarket(p));
     return rec;
+  }
+
+  /* ---------------------------------------------------------------- market value (same math as reports.market_metrics) */
+  function marketMetrics(data, year, prop, todayIso) {
+    const p = (data.properties || []).find((x) => x.name === prop);
+    if (!p || p.marketValue === "" || p.marketValue == null) return null;
+    const mv = Number(p.marketValue);
+    const hasBal = !(p.mortgageBalance === "" || p.mortgageBalance == null);
+    const bal = hasBal ? Number(p.mortgageBalance) : null;
+    const price = Number(p.purchasePrice || 0);
+    const equity = hasBal ? r2(mv - bal) : null;
+    const ltv = hasBal && mv > 0 ? round(bal / mv * 100, 2) : null;
+    const coc = cashOnCash(data, year, prop, todayIso);
+    const roe = equity != null && equity > 0 ? round(coc.netCashFlow / equity * 100, 2) : null;
+    return {
+      name: p.name, marketValue: mv, asOf: p.marketValueDate || "", source: p.marketValueSource || "",
+      history: (p.marketValueHistory || []).map((h) => ({ ...h })),
+      gain: price > 0 ? r2(mv - price) : null,
+      gainPercent: price > 0 ? round((mv - price) / price * 100, 2) : null,
+      mortgageBalance: hasBal ? bal : null,
+      equity, loanToValue: ltv, netCashFlow: coc.netCashFlow, returnOnEquity: roe,
+    };
+  }
+  function marketOverview(data, year, prop, todayIso) {
+    const names = (data.properties || []).filter((x) => !prop || x.name === prop).map((x) => x.name)
+      .sort((a, b) => cmp(a.toLowerCase(), b.toLowerCase()));
+    return names.map((n) => marketMetrics(data, year, n, todayIso)).filter(Boolean);
   }
 
   /* ---------------------------------------------------------------- depreciation / property tax (same math as reports.py) */
@@ -1864,7 +1934,7 @@
     rentRoll, cashFlowByMonth, cashOnCash, cashOnCashAll, describe, receiptPathFor,
     GitHubLedger, fetchTransport, bytesToB64, b64ToBytes, asUint8, looksLikePdf, looksLikeImage, receiptLooksValid, parseReceipt, findAmounts, findDate,
     DEFAULT_TAX_RATE, DEFAULT_LAND_PERCENT, DEPRECIATION_YEARS, PROP13_CAP, SCHEDULE_E_LINES, SCHEDULE_E_NOTE,
-    cleanProperty, propertyNames, propertiesMissingDetails, depreciableBasis, depreciationForYear, propertyTaxForYear, propertyEstimates,
+    cleanProperty, cleanMarket, marketMetrics, marketOverview, MARKET_FIELDS, propertyNames, propertiesMissingDetails, depreciableBasis, depreciationForYear, propertyTaxForYear, propertyEstimates,
     scheduleE, taxPropertyNames, taxSafe, taxCsv, taxPackageFiles, taxReceiptPlan, buildPdf, scheduleEPdf,
     scheduleEWorkbook, zipEntries, buildTaxPackage, mergeRows, readWorkbookRows, importWorkbook,
     excelCellValue, backupEntries,

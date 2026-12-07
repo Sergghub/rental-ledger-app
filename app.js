@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.5";
+  const APP_VERSION = "2.0.7";
   const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
@@ -179,6 +179,11 @@
     return "";
   }
 
+  function monthYearLabel(ym) {
+    const y = Number(String(ym).slice(0, 4)), m = Number(String(ym).slice(5, 7));
+    if (!y || !m) return String(ym || "");
+    return new Date(y, m - 1, 1).toLocaleString("en-US", { month: "long", year: "numeric" });
+  }
   function chartSVG(months) {
     const W = 360, H = 170, pl = 40, pb = 20, pt = 8;
     const max = Math.max(1, ...months.flatMap((m) => [m.income, m.expenses]));
@@ -186,18 +191,25 @@
     const gw = (W - pl) / 12, bw = Math.max(3, gw / 2 - 2);
     const green = getComputedStyle(document.documentElement).getPropertyValue("--green").trim();
     const red = getComputedStyle(document.documentElement).getPropertyValue("--red").trim();
-    let s = `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Monthly income and expenses">`;
+    let s = `<div class="chart-wrap" data-chart="cashflow"><svg class="chart" viewBox="0 0 ${W} ${H}" role="group" aria-label="Monthly income and expenses">`;
     for (let i = 0; i <= 2; i++) {
       const v = max * i / 2, yy = y(v);
       s += `<line x1="${pl}" x2="${W}" y1="${yy}" y2="${yy}" stroke="currentColor" stroke-opacity=".12"/><text x="${pl - 4}" y="${yy + 3}" font-size="9" text-anchor="end" fill="currentColor" opacity=".6">${v >= 1000 ? "$" + (v / 1000).toFixed(1) + "k" : "$" + v.toFixed(0)}</text>`;
     }
     months.forEach((m, i) => {
       const x = pl + i * gw + 1;
-      s += `<rect x="${x}" y="${y(m.income)}" width="${bw}" height="${Math.max(0.5, H - pb - y(m.income))}" rx="2" fill="${green}"/>`;
-      s += `<rect x="${x + bw + 1}" y="${y(m.expenses)}" width="${bw}" height="${Math.max(0.5, H - pb - y(m.expenses))}" rx="2" fill="${red}"/>`;
+      const label = monthYearLabel(m.month);
+      const incTip = `${label}, Income, ${fmt.format(m.income)}`;
+      const expTip = `${label}, Expenses, ${fmt.format(m.expenses)}`;
+      const colTip = `${label}. Income ${fmt.format(m.income)}, expenses ${fmt.format(m.expenses)}, net ${fmt.format(m.net)}`;
+      s += `<g class="chart-col" data-month="${esc(m.month)}" data-label="${esc(label)}" data-income="${m.income}" data-expenses="${m.expenses}" data-net="${m.net}" tabindex="0" aria-label="${esc(colTip)}">`;
+      s += `<rect class="chart-hit" x="${(x - 1).toFixed(2)}" y="${pt}" width="${(gw - 2).toFixed(2)}" height="${H - pt - pb}" fill="transparent"/>`;
+      s += `<rect class="chart-bar" data-series="Income" data-amount="${m.income}" x="${x}" y="${y(m.income)}" width="${bw}" height="${Math.max(0.5, H - pb - y(m.income))}" rx="2" fill="${green}" aria-label="${esc(incTip)}"><title>${esc(incTip)}</title></rect>`;
+      s += `<rect class="chart-bar" data-series="Expenses" data-amount="${m.expenses}" x="${x + bw + 1}" y="${y(m.expenses)}" width="${bw}" height="${Math.max(0.5, H - pb - y(m.expenses))}" rx="2" fill="${red}" aria-label="${esc(expTip)}"><title>${esc(expTip)}</title></rect>`;
+      s += `</g>`;
       s += `<text x="${x + bw}" y="${H - 6}" font-size="9" text-anchor="middle" fill="currentColor" opacity=".6">${MONTHS[i][0]}</text>`;
     });
-    return s + `</svg><div class="legend"><span><i style="background:${green}"></i>Income</span><span><i style="background:${red}"></i>Expenses</span></div>`;
+    return s + `</svg><div class="chart-tooltip" hidden role="tooltip"></div></div><div class="legend"><span><i style="background:${green}"></i>Income</span><span><i style="background:${red}"></i>Expenses</span></div>`;
   }
   function statementHTML(p) {
     const r = (label, v, note) => `<div class="r"><span>${esc(label)}${note ? `<span class="note">${esc(note)}</span>` : ""}</span><span>${fmt.format(v)}</span></div>`;
@@ -225,6 +237,61 @@
       <p class="muted">These estimates are not booked as expenses until you record them (depreciation is included in the tax package's Schedule E line 18). Confirm final figures with your tax professional and county assessor.</p>
     </div>`;
   }
+  /* ---------------------------------------------------------------- market value (2.0.7) */
+  const pct = (v) => `${Number(v).toFixed(1)}%`;
+  function sparklineSVG(history, label) {
+    const pts = (history || []).filter((h) => isFinite(Number(h.amount)));
+    if (pts.length < 2) return "";
+    const W = 160, H = 36, pad = 3;
+    const vals = pts.map((h) => Number(h.amount));
+    const lo = Math.min(...vals), hi = Math.max(...vals), span = hi - lo || 1;
+    const xy = pts.map((h, i) => [pad + (i / (pts.length - 1)) * (W - 2 * pad), H - pad - ((Number(h.amount) - lo) / span) * (H - 2 * pad)]);
+    const d = xy.map(([x, y], i) => `${i ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`).join(" ");
+    const last = xy[xy.length - 1];
+    const desc = `${label}: ${pts.map((h) => `${h.date} ${fmt.format(h.amount)}`).join(", ")}`;
+    return `<svg class="sparkline" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}" role="img" aria-label="${esc(desc)}"><title>${esc(desc)}</title>
+      <path d="${d}" fill="none" stroke="var(--accent, #2563eb)" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+      <circle cx="${last[0].toFixed(1)}" cy="${last[1].toFixed(1)}" r="3" fill="var(--accent, #2563eb)"/></svg>`;
+  }
+  // Rows for one property's market metrics. A metric whose inputs are missing is left out.
+  function marketRowsHTML(m) {
+    const rows = [];
+    rows.push(`<div class="r"><span>Market value${m.asOf ? ` <span class="note">as of ${esc(m.asOf)}${m.source ? ` · ${esc(m.source)}` : ""}</span>` : ""}</span><span><b>${fmt.format(m.marketValue)}</b></span></div>`);
+    if (m.gain != null) rows.push(`<div class="r"><span>Change since purchase</span><span class="${m.gain < 0 ? "neg" : "pos"}">${m.gain >= 0 ? "+" : "−"}${fmt.format(Math.abs(m.gain))} (${m.gainPercent >= 0 ? "+" : "−"}${pct(Math.abs(m.gainPercent))})</span></div>`);
+    if (m.equity != null) rows.push(`<div class="r"><span>Equity <span class="note">market value − mortgage balance</span></span><span>${fmt.format(m.equity)}</span></div>`);
+    if (m.loanToValue != null) rows.push(`<div class="r"><span>Loan-to-value</span><span>${pct(m.loanToValue)}</span></div>`);
+    if (m.returnOnEquity != null) rows.push(`<div class="r"><span>Return on equity · ${S.year} <span class="note">net cash flow ÷ equity</span></span><span>${pct(m.returnOnEquity)}</span></div>`);
+    return rows.join("");
+  }
+  function marketHintHTML(m) {
+    if (m.mortgageBalance == null) return `<p class="muted">Add the mortgage balance under Properties to see equity, loan-to-value and return on equity.</p>`;
+    return "";
+  }
+  function historyListHTML(history) {
+    const h = (history || []).slice(-5).reverse();
+    if (h.length < 2) return "";
+    return `<details class="mv-history"><summary>Past values (${history.length})</summary>${h.map((x) => `<div class="r"><span>${esc(x.date)}${x.source ? ` <span class="note">${esc(x.source)}</span>` : ""}</span><span>${fmt.format(x.amount)}</span></div>`).join("")}</details>`;
+  }
+  // Home: one row of tiles per property. Tiles whose inputs are missing are left out.
+  function marketTilesHTML(m) {
+    const tile = (l, v, sub, cls) => `<div class="mv-tile"><div class="l">${l}</div><div class="v ${cls || ""}">${v}</div>${sub ? `<div class="s">${sub}</div>` : ""}</div>`;
+    const tiles = [tile("Market value", fmt.format(m.marketValue), m.asOf ? `as of ${esc(m.asOf)}${m.source ? ` · ${esc(m.source)}` : ""}` : esc(m.source))];
+    if (m.gain != null) tiles.push(tile("Since purchase", `${m.gain >= 0 ? "+" : "−"}${fmt.format(Math.abs(m.gain))}`, `${m.gainPercent >= 0 ? "+" : "−"}${pct(Math.abs(m.gainPercent))}`, m.gain < 0 ? "neg" : "pos"));
+    if (m.equity != null) tiles.push(tile("Equity", fmt.format(m.equity), "value − mortgage balance"));
+    if (m.loanToValue != null) tiles.push(tile("Loan-to-value", pct(m.loanToValue), `${fmt.format(m.mortgageBalance)} owed`));
+    if (m.returnOnEquity != null) tiles.push(tile(`Return on equity`, pct(m.returnOnEquity), `${S.year} net cash flow ÷ equity`, m.returnOnEquity < 0 ? "neg" : ""));
+    return `<div class="mv-tiles">${tiles.join("")}</div>`;
+  }
+  function marketHomeHTML() {
+    const list = RL.marketOverview(S.data, S.year, S.prop || null);
+    if (!list.length) return "";
+    return `<div class="card market-card"><h2>Market value &amp; equity</h2>
+      ${list.map((m) => `<div class="mv-prop">
+        <div class="row" style="align-items:center;gap:10px"><b style="flex:1">${esc(m.name)}</b>${sparklineSVG(m.history, `${m.name} market value`)}</div>
+        ${marketTilesHTML(m)}${marketHintHTML(m)}</div>`).join("")}
+      <p class="muted">Market values are the estimates you enter under Properties (e.g. Zillow, Redfin, Realtor.com); they are not booked in the P&amp;L or tax package.</p>
+    </div>`;
+  }
   function homeView() {
     const p = RL.pnl(S.data, S.year, S.prop || null);
     const flow = RL.cashFlowByMonth(S.data, S.year, S.prop || null);
@@ -243,10 +310,14 @@
       </div>
       <div class="card"><h2>Monthly cash flow · ${S.year}</h2>${chartSVG(flow)}
         <p class="muted">Cash only. Net cash flow ${fmt.format(coc.netCashFlow)}${coc.debtService ? ` after ${fmt.format(coc.debtService)} of mortgage payments` : ""}.</p></div>
+      ${marketHomeHTML()}
       <div class="home-grid">
         <div class="card"><h2>P&amp;L · ${esc(S.prop || "All properties")} · ${S.year}</h2>${statementHTML(p)}</div>
         <div>${estimatesHTML()}
-          ${exp.length ? `<div class="card"><h2>Expenses by category</h2><div class="bars">${exp.map(([k, v]) => `<div class="b"><span>${esc(k)}</span><span>${fmt.format(v)}</span><span class="track"><span class="fill" style="width:${(v / bmax * 100).toFixed(1)}%"></span></span></div>`).join("")}</div></div>` : ""}
+          ${exp.length ? `<div class="card"><h2>Expenses by category</h2><div class="bars">${exp.map(([k, v]) => {
+            const tip = `${k}, ${fmt.format(v)}`;
+            return `<div class="b" data-label="${esc(k)}" data-amount="${v}" tabindex="0" title="${esc(tip)}" aria-label="${esc(tip)}"><span>${esc(k)}</span><span>${fmt.format(v)}</span><span class="track"><span class="fill" style="width:${(v / bmax * 100).toFixed(1)}%"></span></span></div>`;
+          }).join("")}<div class="chart-tooltip" hidden role="tooltip"></div></div></div>` : ""}
         </div>
       </div>
       <div class="toolbar">
@@ -451,6 +522,12 @@
             ${p.cashInvested ? `<div class="r"><span>Cash invested</span><span>${fmt.format(p.cashInvested)}</span></div>` : ""}
             ${p.mortgagePayment ? `<div class="r"><span>Monthly mortgage payment</span><span>${fmt.format(p.mortgagePayment)}</span></div>` : ""}
           </div>
+          ${(() => {
+            const m = RL.marketMetrics(S.data, year, p.name);
+            if (!m) return `<p class="muted">No market value yet — tap Edit to add one.</p>`;
+            return `<div class="row" style="align-items:center;gap:10px;margin-top:8px"><b style="flex:1">Market value</b>${sparklineSVG(m.history, `${p.name} market value`)}</div>
+              <div class="stmt">${marketRowsHTML(m)}</div>${historyListHTML(m.history)}`;
+          })()}
         </div>`;
       }).join("")}</div>
       <div class="card"><div class="r tot" style="display:flex;justify-content:space-between;font-weight:800"><span>Total estimated depreciation · ${year}</span><span>${fmt.format(e.totalDepreciation)}</span></div></div>`
@@ -471,6 +548,14 @@
         <label class="f">Mortgage balance<input id="prop-mbal" inputmode="decimal" value="${r.mortgageBalance === "" || r.mortgageBalance == null ? "" : r.mortgageBalance}"></label>
         <label class="f">Mortgage rate %<input id="prop-mrate" inputmode="decimal" value="${r.mortgageRate === "" || r.mortgageRate == null ? "" : r.mortgageRate}"></label>
       </div>
+      <h3 class="form-sub">Market value <span class="muted" style="font-weight:400">(optional — your estimate; earlier values are kept in the history)</span></h3>
+      <div class="form-grid">
+        <label class="f">Market value<input id="prop-mv" inputmode="decimal" placeholder="e.g. 925000" value="${r.marketValue === "" || r.marketValue == null ? "" : r.marketValue}"></label>
+        <label class="f">As of<input id="prop-mv-date" type="date" value="${esc(r.marketValueDate || "")}"></label>
+        <label class="f">Source / note<input id="prop-mv-source" list="mv-sources" maxlength="80" placeholder="Zillow, Redfin, Realtor, Manual…" value="${esc(r.marketValueSource || "")}"></label>
+      </div>
+      <datalist id="mv-sources"><option value="Zillow"><option value="Redfin"><option value="Realtor.com"><option value="Manual"><option value="Appraisal"></datalist>
+      ${historyListHTML(r.marketValueHistory)}
       <button class="btn" data-action="save-property" data-id="${esc(r.id || "")}">${rec ? "Save property" : "Add property"}</button>
       ${rec ? `<button class="btn danger" data-action="delete-property" data-id="${esc(r.id)}">Delete property</button>` : ""}`,
     });
@@ -479,9 +564,16 @@
     const name = val("prop-name"), purchaseDate = val("prop-date"), purchasePrice = Number(val("prop-price").replace(/,/g, ""));
     if (!name || !purchaseDate || !(purchasePrice > 0)) { alert("Enter a name, purchase date and a price above zero."); return; }
     const num = (id) => { const v = val(id); return v === "" ? "" : Number(v); };
+    const marketValue = val("prop-mv");
+    let marketValueDate = val("prop-mv-date");
+    if (marketValue && !marketValueDate) marketValueDate = RL.localISODate();
+    // Use the history from the latest loaded copy (after a conflict reload too) so no past value is lost.
+    const existing = id ? (S.data.properties.find((p) => p.id === id) || {}) : {};
     try {
       const rec = RL.cleanProperty({ id: id || undefined, name, purchaseDate, purchasePrice, landValue: num("prop-land"),
-        cashInvested: num("prop-cash"), mortgagePayment: num("prop-mpay"), mortgageBalance: num("prop-mbal"), mortgageRate: num("prop-mrate") });
+        cashInvested: num("prop-cash"), mortgagePayment: num("prop-mpay"), mortgageBalance: num("prop-mbal"), mortgageRate: num("prop-mrate"),
+        marketValue, marketValueDate, marketValueSource: val("prop-mv-source"),
+        marketValueHistory: existing.marketValueHistory || [] });
       const data = clone();
       if (id) data.properties = data.properties.map((p) => (p.id === id ? rec : p));
       else data.properties = [...data.properties, rec];
@@ -1469,6 +1561,124 @@
     if (!isWide()) return;
     const files = e.dataTransfer && e.dataTransfer.files;
     if (files && files.length) addReceiptFiles(files);
+  });
+
+  function positionChartTip(host, tip, anchor, clientX, clientY) {
+    tip.hidden = false;
+    const hr = host.getBoundingClientRect();
+    const tr = tip.getBoundingClientRect();
+    let left, top;
+    if (anchor) {
+      const br = anchor.getBoundingClientRect();
+      left = br.left + br.width / 2 - hr.left - tr.width / 2;
+      top = br.top - hr.top - tr.height - 8;
+      if (top < 4) top = br.bottom - hr.top + 8;
+    } else {
+      left = (clientX != null ? clientX - hr.left : hr.width / 2) - tr.width / 2;
+      top = (clientY != null ? clientY - hr.top : 12) - tr.height - 8;
+      if (top < 4) top = 8;
+    }
+    left = Math.max(4, Math.min(left, hr.width - tr.width - 4));
+    top = Math.max(4, Math.min(top, hr.height - tr.height - 4));
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+  }
+  function hideChartTips(exceptHost) {
+    document.querySelectorAll(".chart-wrap, .bars").forEach((host) => {
+      if (host === exceptHost) return;
+      const tip = host.querySelector(".chart-tooltip");
+      if (tip) tip.hidden = true;
+      host.querySelectorAll(".is-hover").forEach((el) => el.classList.remove("is-hover"));
+    });
+  }
+  function showCashFlowTip(col, bar, ev) {
+    const host = col.closest(".chart-wrap");
+    if (!host) return;
+    hideChartTips(host);
+    host.querySelectorAll(".is-hover").forEach((el) => el.classList.remove("is-hover"));
+    col.classList.add("is-hover");
+    if (bar) bar.classList.add("is-hover");
+    const tip = host.querySelector(".chart-tooltip");
+    if (!tip) return;
+    const series = (bar && bar.dataset.series) || "";
+    const rows = [["Income", Number(col.dataset.income)], ["Expenses", Number(col.dataset.expenses)], ["Net", Number(col.dataset.net)]];
+    tip.innerHTML = `<div class="tip-h">${esc(col.dataset.label || "")}</div>` +
+      rows.map(([n, v]) => `<div class="tip-row${n === series ? " on" : ""}"><span>${esc(n)}</span><span>${fmt.format(v)}</span></div>`).join("");
+    const anchor = bar || col.querySelector(".chart-bar");
+    positionChartTip(host, tip, anchor, ev && ev.clientX, ev && ev.clientY);
+  }
+  function showCategoryTip(row, ev) {
+    const host = row.closest(".bars");
+    if (!host) return;
+    hideChartTips(host);
+    host.querySelectorAll(".is-hover").forEach((el) => el.classList.remove("is-hover"));
+    row.classList.add("is-hover");
+    let tip = host.querySelector(".chart-tooltip");
+    if (!tip) {
+      tip = document.createElement("div");
+      tip.className = "chart-tooltip";
+      tip.hidden = true;
+      tip.setAttribute("role", "tooltip");
+      host.appendChild(tip);
+    }
+    const amount = Number(row.dataset.amount);
+    tip.innerHTML = `<div class="tip-h">${esc(row.dataset.label || "")}</div><div class="tip-row on"><span>Expenses</span><span>${fmt.format(amount)}</span></div>`;
+    positionChartTip(host, tip, row, ev && ev.clientX, ev && ev.clientY);
+  }
+  function chartTarget(el) {
+    const col = el && el.closest && el.closest(".chart-col");
+    if (col) return { kind: "cash", col, bar: el.closest(".chart-bar") };
+    const row = el && el.closest && el.closest(".bars .b");
+    if (row) return { kind: "cat", row };
+    return null;
+  }
+  document.addEventListener("pointerover", (e) => {
+    if (e.pointerType === "touch") return;
+    const t = chartTarget(e.target);
+    if (!t) return;
+    if (t.kind === "cash") showCashFlowTip(t.col, t.bar, e);
+    else showCategoryTip(t.row, e);
+  });
+  document.addEventListener("pointermove", (e) => {
+    if (e.pointerType === "touch") return;
+    const t = chartTarget(e.target);
+    if (!t) return;
+    if (t.kind === "cash") showCashFlowTip(t.col, t.bar, e);
+    else showCategoryTip(t.row, e);
+  });
+  document.addEventListener("pointerout", (e) => {
+    if (e.pointerType === "touch") return;
+    const host = e.target.closest && e.target.closest(".chart-wrap, .bars");
+    if (!host) return;
+    const next = e.relatedTarget;
+    if (next && host.contains(next) && chartTarget(next)) return;
+    const tip = host.querySelector(".chart-tooltip");
+    if (tip) tip.hidden = true;
+    host.querySelectorAll(".is-hover").forEach((el) => el.classList.remove("is-hover"));
+  });
+  document.addEventListener("pointerdown", (e) => {
+    const t = chartTarget(e.target);
+    if (t) {
+      if (t.kind === "cash") showCashFlowTip(t.col, t.bar, e);
+      else showCategoryTip(t.row, e);
+      return;
+    }
+    hideChartTips();
+  });
+  document.addEventListener("focusin", (e) => {
+    const t = chartTarget(e.target);
+    if (!t) return;
+    if (t.kind === "cash") showCashFlowTip(t.col, t.bar, e);
+    else showCategoryTip(t.row, e);
+  });
+  document.addEventListener("focusout", (e) => {
+    const host = e.target.closest && e.target.closest(".chart-wrap, .bars");
+    if (!host) return;
+    const next = e.relatedTarget;
+    if (next && host.contains(next) && chartTarget(next)) return;
+    const tip = host.querySelector(".chart-tooltip");
+    if (tip) tip.hidden = true;
+    host.querySelectorAll(".is-hover").forEach((el) => el.classList.remove("is-hover"));
   });
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && $("rcpt-view-back")) { e.preventDefault(); closeReceiptViewer(); }
