@@ -815,6 +815,81 @@
       depositsHeld: depositsHeld(data, prop, `${year}-12-31`), mileage: mil, homeOffice: ho };
   }
 
+  /* ---------------------------------------------------------------- Activity by month (2.0.9) */
+  // Same components as pnl(): income rows + kept deposits (by resolved date); expense rows + standard
+  // mileage (by trip date) + the home-office deduction (all-properties view only, put in December).
+  function monthEstimateItems(data, opts) {
+    const prop = opts.prop || "";
+    const kind = opts.kind || "all";
+    const q = String(opts.search || "").toLowerCase();
+    const year = opts.year;
+    const inScope = (date) => (q ? true : String(date || "").startsWith(String(year)));
+    const matches = (parts) => !q || parts.join(" ").toLowerCase().includes(q);
+    const out = [];
+    if (kind !== "expense") {
+      for (const d of data.deposits || []) {
+        const amt = depositKeptAmount(d);
+        if (!amt || !d.resolved || !inProp(d.property, prop) || !inScope(d.resolved)) continue;
+        if (!matches([d.resolved, d.tenant, DEPOSIT_KEPT_LABEL, d.property, d.notes, Number(amt).toFixed(2)])) continue;
+        out.push({ estimate: "deposit", kind: "income", date: d.resolved, amount: Number(amt), label: DEPOSIT_KEPT_LABEL,
+          detail: d.tenant ? `Deposit from ${d.tenant}` : "", property: d.property || "" });
+      }
+    }
+    if (kind !== "income") {
+      const years = new Set((data.trips || []).map((t) => t.date.slice(0, 4)));
+      for (const y of years) {
+        for (const tr of mileageSummary(data, Number(y), prop || null).trips) {
+          if (tr.deduction == null || !inScope(tr.date)) continue;
+          if (!matches([tr.date, MILEAGE_LABEL, tr.purpose, tr.property, tr.totalMiles, Number(tr.deduction).toFixed(2)])) continue;
+          out.push({ estimate: "mileage", kind: "expense", date: tr.date, amount: Number(tr.deduction), label: MILEAGE_LABEL,
+            detail: `${tr.totalMiles} mi${tr.purpose ? " · " + tr.purpose : ""}`, property: tr.property || "" });
+        }
+      }
+      if (!prop) {
+        const hoYears = q ? Object.keys((data.taxSettings || {}).homeOffice || {}) : [String(year)];
+        for (const y of hoYears) {
+          const ho = homeOfficeDeduction(data, Number(y));
+          if (!ho.amount) continue;
+          const date = `${y}-12-31`;
+          if (!matches([date, HOME_OFFICE_LABEL, ho.detail, Number(ho.amount).toFixed(2)])) continue;
+          out.push({ estimate: "homeOffice", kind: "expense", date, amount: Number(ho.amount), label: HOME_OFFICE_LABEL,
+            detail: ho.detail || "", property: "" });
+        }
+      }
+    }
+    return out;
+  }
+  // rows: the filtered Activity entries ({kind: "income"|"expense", date, amount}).
+  // Returns months newest first: { month: "YYYY-MM", label, rows (newest first), income, expenses, net }.
+  function activityMonths(rows, estimates) {
+    const groups = new Map();
+    const get = (ym) => {
+      if (!groups.has(ym)) groups.set(ym, { month: ym, rows: [], income: 0, expenses: 0 });
+      return groups.get(ym);
+    };
+    for (const r of rows || []) {
+      const ym = String(r.date || "").slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+      const g = get(ym);
+      g.rows.push(r);
+      if (r.kind === "expense") g.expenses += Number(r.amount) || 0;
+      else g.income += Number(r.amount) || 0;
+    }
+    for (const e of estimates || []) {
+      const ym = String(e.date || "").slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(ym)) continue;
+      const g = get(ym);
+      if (e.kind === "expense") g.expenses += Number(e.amount) || 0;
+      else g.income += Number(e.amount) || 0;
+    }
+    const names = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    return [...groups.values()].sort((a, b) => cmp(b.month, a.month)).map((g) => {
+      const income = r2(g.income), expenses = r2(g.expenses);
+      return { month: g.month, label: `${names[Number(g.month.slice(5)) - 1]} ${g.month.slice(0, 4)}`,
+        rows: g.rows.slice().sort((a, b) => cmp(b.date, a.date)), income, expenses, net: r2(income - expenses) };
+    });
+  }
+
   const normKey = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
   function duplicateKey(kind, r) {
     if (kind === "expense") return ["expense", r.date, fmt2(Number(r.amount)), normKey(r.vendor)];
@@ -1930,7 +2005,7 @@
     normVendor, rulesFromText, rulesText, learn, mergeRules, suggestCategory, displayName,
     parseAll, validateFile, prepare, textsFor, learnFromSave, normText, pyDumps,
     depositKeptAmount, depositsHeld, depositsKeptInYear, depositCandidates, convertIncomeToDeposits,
-    mileageRateFor, mileageSummary, homeOfficeDeduction, pnl, duplicateKey, findDuplicates, missingProperty, checkEntry,
+    mileageRateFor, mileageSummary, homeOfficeDeduction, pnl, monthEstimateItems, activityMonths, duplicateKey, findDuplicates, missingProperty, checkEntry,
     rentRoll, cashFlowByMonth, cashOnCash, cashOnCashAll, describe, receiptPathFor,
     GitHubLedger, fetchTransport, bytesToB64, b64ToBytes, asUint8, looksLikePdf, looksLikeImage, receiptLooksValid, parseReceipt, findAmounts, findDate,
     DEFAULT_TAX_RATE, DEFAULT_LAND_PERCENT, DEPRECIATION_YEARS, PROP13_CAP, SCHEDULE_E_LINES, SCHEDULE_E_NOTE,

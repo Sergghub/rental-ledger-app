@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="rl-version" content="2.0.8">
+<meta name="rl-version" content="2.0.9">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://api.github.com https://cdn.jsdelivr.net data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'self' blob:; object-src 'self' blob:">
 <meta name="referrer" content="no-referrer">
@@ -67,7 +67,7 @@
   .group { font-size: .78rem; font-weight: 700; color: var(--ink-soft); text-transform: uppercase; margin: 16px 4px 0; }
   .stmt .r { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px dashed var(--line); font-size: .92rem; gap: 10px; }
   .stmt .r span:last-child { font-variant-numeric: tabular-nums; white-space: nowrap; }
-  /* market value (2.0.8) */
+  /* market value (2.0.9) */
   .sparkline { display: block; flex: none; max-width: 45%; height: auto; }
   .market-card .mv-prop + .mv-prop { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
   .mv-history { margin-top: 8px; font-size: .88rem; }
@@ -79,7 +79,7 @@
   .mv-tile .l { font-size: .7rem; font-weight: 700; color: var(--ink-soft); text-transform: uppercase; letter-spacing: .03em; }
   .mv-tile .v { font-size: 1.1rem; font-weight: 800; margin-top: 2px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mv-tile .s { font-size: .74rem; color: var(--ink-soft); margin-top: 2px; }
-  /* Home KPI callouts (2.0.8) */
+  /* Home KPI callouts (2.0.9) */
   .kpi-help { cursor: help; position: relative; }
   .kpi-help.is-hover { outline: 2px solid var(--accent); outline-offset: 2px; }
   .kpi-info {
@@ -108,6 +108,39 @@
   .toast.err { background: var(--red); color: #fff; }
   .banner { background: rgba(201,148,30,.16); border-radius: 14px; padding: 12px 14px; margin: 12px 0; font-size: .9rem; }
   .banner.bad { background: rgba(169,59,42,.13); }
+  /* Activity by month (2.0.9) */
+  .activity-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; flex-wrap: wrap; }
+  .activity-bar .chips { margin: 0; }
+  .seg { display: inline-flex; background: var(--chip); border-radius: 99px; padding: 3px; flex: none; }
+  .seg-btn { border: none; background: none; color: var(--ink); font: inherit; font-size: .82rem; font-weight: 700; padding: 6px 12px; border-radius: 99px; cursor: pointer; white-space: nowrap; }
+  .seg-btn.on { background: var(--card); box-shadow: 0 1px 3px rgba(0,0,0,.15); }
+  .month-groups { margin-top: 10px; }
+  .month-group { background: var(--card); border-radius: 16px; margin: 0 0 10px; overflow: hidden; }
+  .month-head { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; width: 100%; border: none; background: none; color: inherit; font: inherit; text-align: left; padding: 12px 14px; cursor: pointer; }
+  .month-head:hover { background: rgba(0,0,0,.025); }
+  .month-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .mh-title { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+  .mh-title .chev { color: var(--ink-soft); width: 12px; flex: none; }
+  .mh-name { font-weight: 800; }
+  .mh-count { font-size: .76rem; color: var(--ink-soft); white-space: nowrap; }
+  .mh-totals { display: grid; grid-template-columns: repeat(3, minmax(84px, auto)); gap: 4px 14px; }
+  .mh-t { display: flex; flex-direction: column; align-items: flex-end; }
+  .mh-l { font-size: .64rem; font-weight: 700; color: var(--ink-soft); text-transform: uppercase; letter-spacing: .03em; }
+  .mh-v { font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .mh-note { grid-column: 1 / -1; font-size: .72rem; color: var(--ink-soft); font-style: italic; padding-left: 20px; }
+  .month-body { border-top: 1px solid var(--line); }
+  .month-body .list { margin: 0; border-radius: 0; background: none; }
+  .month-table { overflow: auto; }
+  .est-rows { padding: 4px 14px 6px; }
+  .est-row { display: flex; justify-content: space-between; gap: 10px; padding: 7px 0; border-top: 1px dashed var(--line); font-style: italic; font-size: .88rem; color: var(--ink-soft); }
+  .est-row:first-child { border-top: 0; }
+  .est-row .amt { font-weight: 700; font-style: normal; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .month-foot { margin-top: 6px; }
+  @media (max-width: 520px) {
+    .month-head { grid-template-columns: 1fr; }
+    .mh-totals { grid-template-columns: repeat(3, 1fr); }
+    .mh-t { align-items: flex-start; }
+  }
   .chips { display: flex; gap: 6px; overflow-x: auto; padding: 4px 0; }
   .chip { border: none; background: var(--chip); color: var(--ink); border-radius: 99px; padding: 7px 12px; font: inherit; font-size: .85rem; font-weight: 600; white-space: nowrap; }
   .chip.on { background: var(--green); color: #fff; }
@@ -223,7 +256,7 @@
 <div id="sheet-root"></div>
 <div id="receipt-viewer-root"></div>
 <div id="toast-root"></div>
-<script src="core.js?v=2.0.8"></script>
-<script src="app.js?v=2.0.8"></script>
+<script src="core.js?v=2.0.9"></script>
+<script src="app.js?v=2.0.9"></script>
 </body>
 </html>

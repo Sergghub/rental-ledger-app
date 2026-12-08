@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.8";
+  const APP_VERSION = "2.0.9";
   const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
@@ -394,7 +394,16 @@
       </div>`;
   }
 
-  function activityView() {
+  /* ---------------------------------------------------------------- Activity by month (2.0.9) */
+  const ACTIVITY_VIEW_KEY = "rl.activityView";
+  function activityViewMode() {
+    if (S.activityView) return S.activityView;
+    let v = "";
+    try { v = localStorage.getItem(ACTIVITY_VIEW_KEY) || ""; } catch (e) { v = ""; }
+    S.activityView = v === "list" ? "list" : "month";
+    return S.activityView;
+  }
+  function activityRows() {
     const q = S.search.toLowerCase();
     let rows = [
       ...(S.kind !== "income" ? S.data.expenses.map((r) => ({ ...r, kind: "expense" })) : []),
@@ -404,22 +413,96 @@
     if (q) rows = rows.filter((r) => [r.date, r.vendor, r.type, r.category, r.property, r.notes, r.amount.toFixed(2), String(r.amount)].join(" ").toLowerCase().includes(q));
     else rows = rows.filter((r) => r.date.startsWith(String(S.year)));
     rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+    return rows;
+  }
+  function activityItemHTML(r) {
+    return `<button class="item" data-action="edit-tx" data-kind="${r.kind}" data-id="${esc(r.id)}">
+        <div class="main"><div class="t">${esc(r.kind === "expense" ? (r.vendor || r.category) : r.type)}${r.attachments && r.attachments.length ? " 📎" : ""}</div>
+        <div class="s">${esc([r.date.slice(5), r.kind === "expense" ? r.category : (r.period && r.period !== r.date.slice(0, 7) ? `for ${r.period}` : ""), r.property || "No property", r.notes].filter(Boolean).join(" · "))}</div></div>
+        <div class="amt ${r.kind === "expense" ? "neg" : "pos"}">${r.kind === "expense" ? "−" : "+"}${fmt.format(r.amount)}</div></button>`;
+  }
+  function activityTableRowsHTML(rows) {
+    return rows.map((r) => `<tr data-action="edit-tx" data-kind="${r.kind}" data-id="${esc(r.id)}">
+        <td class="muted">${esc(r.date)}</td>
+        <td><b>${esc(r.kind === "expense" ? (r.vendor || r.category) : r.type)}</b>${r.attachments && r.attachments.length ? " 📎" : ""}</td>
+        <td>${esc(r.kind === "expense" ? r.category : (r.period && r.period !== r.date.slice(0, 7) ? "for " + r.period : ""))}</td>
+        <td>${esc(r.property || "—")}</td>
+        <td class="muted">${esc(r.notes || "")}</td>
+        <td class="num ${r.kind === "expense" ? "neg" : "pos"}">${r.kind === "expense" ? "−" : "+"}${fmt.format(r.amount)}</td>
+      </tr>`).join("");
+  }
+  function activityToggleHTML(mode) {
+    return `<div class="seg" role="group" aria-label="Activity view">${[["month", "By month"], ["list", "List"]].map(([k, l]) =>
+      `<button type="button" class="seg-btn${mode === k ? " on" : ""}" data-action="activity-view" data-view="${k}" aria-pressed="${mode === k}">${l}</button>`).join("")}</div>`;
+  }
+  const signedMoney = (v) => `${v < 0 ? "−" : ""}${fmt.format(Math.abs(v))}`;
+  function monthHeaderHTML(g, open, panelId) {
+    const est = g.estimates || [];
+    const NOTE = { deposit: "kept deposits", mileage: "mileage", homeOffice: "home office" };
+    const note = est.length ? `<span class="mh-note">includes ${[...new Set(est.map((e) => NOTE[e.estimate] || e.estimate))].join(", ")}</span>` : "";
+    return `<button type="button" class="month-head" data-action="toggle-month" data-month="${g.month}" aria-expanded="${open}" aria-controls="${panelId}">
+      <span class="mh-title"><span class="chev" aria-hidden="true">${open ? "▾" : "▸"}</span><span class="mh-name">${esc(g.label)}</span><span class="mh-count">${g.rows.length || !est.length ? `${g.rows.length} ${g.rows.length === 1 ? "entry" : "entries"}` : "estimates only"}</span></span>
+      <span class="mh-totals">
+        <span class="mh-t"><span class="mh-l">Income</span><span class="mh-v pos">${fmt.format(g.income)}</span></span>
+        <span class="mh-t"><span class="mh-l">Expenses</span><span class="mh-v neg">${fmt.format(g.expenses)}</span></span>
+        <span class="mh-t"><span class="mh-l">Net</span><span class="mh-v ${g.net < 0 ? "neg" : "pos"}">${signedMoney(g.net)}</span></span>
+      </span>${note}</button>`;
+  }
+  function estimateRowsHTML(est) {
+    if (!est.length) return "";
+    return `<div class="est-rows">${est.map((e) => `<div class="est-row"><span>${esc(e.label)}<span class="note">${esc([e.date.slice(5), e.detail, e.property || ""].filter(Boolean).join(" · "))}</span></span><span class="amt ${e.kind === "expense" ? "neg" : "pos"}">${e.kind === "expense" ? "−" : "+"}${fmt.format(e.amount)}</span></div>`).join("")}</div>`;
+  }
+  function activityMonthsHTML(rows, estimates) {
+    const groups = RL.activityMonths(rows, estimates);
+    const byMonth = new Map();
+    for (const e of estimates) {
+      const ym = e.date.slice(0, 7);
+      if (!byMonth.has(ym)) byMonth.set(ym, []);
+      byMonth.get(ym).push(e);
+    }
+    const current = RL.localISODate().slice(0, 7);
+    S.monthOpen = S.monthOpen || {};
+    return `<div class="month-groups">${groups.map((g) => {
+      g.estimates = byMonth.get(g.month) || [];
+      const open = g.month in S.monthOpen ? S.monthOpen[g.month] : g.month === current;
+      const panelId = `month-${g.month}`;
+      return `<section class="month-group${open ? " open" : ""}">
+        ${monthHeaderHTML(g, open, panelId)}
+        <div class="month-body" id="${panelId}"${open ? "" : " hidden"}>
+          ${g.rows.length ? `<div class="wide-only month-table"><table class="data"><thead><tr><th>Date</th><th>Payee / type</th><th>Category</th><th>Property</th><th>Notes</th><th class="num">Amount</th></tr></thead><tbody>${activityTableRowsHTML(g.rows)}</tbody></table></div>
+          <div class="phone-only list">${g.rows.map(activityItemHTML).join("")}</div>` : ""}
+          ${estimateRowsHTML(g.estimates)}
+          ${!g.rows.length && !g.estimates.length ? `<p class="muted" style="padding:10px 14px">No entries.</p>` : ""}
+        </div></section>`;
+    }).join("")}</div>`;
+  }
+  function activityView() {
+    const q = S.search.toLowerCase();
+    const rows = activityRows();
     const shown = rows.slice(0, 300);
+    const mode = activityViewMode();
     let html = "", month = "";
     for (const r of shown) {
       const m = r.date.slice(0, 7);
       if (m !== month) { if (month) html += "</div>"; month = m; html += `<div class="group">${MONTHS[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}</div><div class="list">`; }
-      html += `<button class="item" data-action="edit-tx" data-kind="${r.kind}" data-id="${esc(r.id)}">
-        <div class="main"><div class="t">${esc(r.kind === "expense" ? (r.vendor || r.category) : r.type)}${r.attachments && r.attachments.length ? " 📎" : ""}</div>
-        <div class="s">${esc([r.date.slice(5), r.kind === "expense" ? r.category : (r.period && r.period !== r.date.slice(0, 7) ? `for ${r.period}` : ""), r.property || "No property", r.notes].filter(Boolean).join(" · "))}</div></div>
-        <div class="amt ${r.kind === "expense" ? "neg" : "pos"}">${r.kind === "expense" ? "−" : "+"}${fmt.format(r.amount)}</div></button>`;
+      html += activityItemHTML(r);
     }
     if (month) html += "</div>";
+    let body;
+    if (!rows.length) body = `<div class="center muted">Nothing here yet.</div>`;
+    else if (mode === "month") {
+      const estimates = RL.monthEstimateItems(S.data, { prop: S.prop, kind: S.kind, search: S.search, year: S.year });
+      body = activityMonthsHTML(rows, estimates);
+    } else body = activityTable(shown) + `<div class="phone-only">${html}</div>`;
     return `<input type="search" id="search" placeholder="Search vendor, notes, amount…" value="${esc(S.search)}" data-input="search" autocomplete="off">
-      <div class="chips" style="margin-top:8px">${[["all", "All"], ["expense", "Expenses"], ["income", "Income"]].map(([k, l]) => `<button class="chip${S.kind === k ? " on" : ""}" data-action="kind" data-kind="${k}">${l}</button>`).join("")}</div>
+      <div class="activity-bar">
+        <div class="chips">${[["all", "All"], ["expense", "Expenses"], ["income", "Income"]].map(([k, l]) => `<button class="chip${S.kind === k ? " on" : ""}" data-action="kind" data-kind="${k}">${l}</button>`).join("")}</div>
+        ${activityToggleHTML(mode)}
+      </div>
       ${q ? `<p class="muted">${rows.length} match${rows.length === 1 ? "" : "es"} in all years.</p>` : filters(true)}
-      ${shown.length ? activityTable(shown) + `<div class="phone-only">${html}</div>` : `<div class="center muted">Nothing here yet.</div>`}
-      ${rows.length > shown.length ? `<p class="muted">Showing the newest 300. Search to narrow it down.</p>` : ""}`;
+      ${body}
+      ${mode === "list" && rows.length > shown.length ? `<p class="muted">Showing the newest 300. Search to narrow it down.</p>` : ""}
+      ${mode === "month" && rows.length ? `<p class="muted month-foot">Month totals use the same rules as Home: income includes security deposits you kept, and expenses include standard mileage${S.prop ? "" : " and the home-office deduction (shown in December)"}. Those estimates are listed in italics inside the month.</p>` : ""}`;
   }
 
   const STATUS_LABEL = { paid: "Paid", late: "Late", partial: "Part", unpaid: "Unpaid", due: "Due", none: "" };
@@ -795,14 +878,7 @@
   function activityTable(rows) {
     return `<div class="wide-only card" style="padding:0;overflow:auto"><table class="data">
       <thead><tr><th>Date</th><th>Payee / type</th><th>Category</th><th>Property</th><th>Notes</th><th class="num">Amount</th></tr></thead>
-      <tbody>${rows.map((r) => `<tr data-action="edit-tx" data-kind="${r.kind}" data-id="${esc(r.id)}">
-        <td class="muted">${esc(r.date)}</td>
-        <td><b>${esc(r.kind === "expense" ? (r.vendor || r.category) : r.type)}</b>${r.attachments && r.attachments.length ? " 📎" : ""}</td>
-        <td>${esc(r.kind === "expense" ? r.category : (r.period && r.period !== r.date.slice(0, 7) ? "for " + r.period : ""))}</td>
-        <td>${esc(r.property || "—")}</td>
-        <td class="muted">${esc(r.notes || "")}</td>
-        <td class="num ${r.kind === "expense" ? "neg" : "pos"}">${r.kind === "expense" ? "−" : "+"}${fmt.format(r.amount)}</td>
-      </tr>`).join("")}</tbody></table></div>`;
+      <tbody>${activityTableRowsHTML(rows)}</tbody></table></div>`;
   }
 
 
@@ -1535,6 +1611,18 @@
       localStorage.removeItem(TOKEN_KEY); S.ledger = null; S.data = null; S.status = "setup"; render(); toast("Token removed from this browser");
     } else if (a === "save-prefs") { S.cfg.defaultProperty = val("cfg-prop"); saveCfg(S.cfg); toast("Saved on this device"); }
     else if (a === "kind") { S.kind = el.dataset.kind; render(); }
+    else if (a === "activity-view") {
+      S.activityView = el.dataset.view === "list" ? "list" : "month";
+      try { localStorage.setItem(ACTIVITY_VIEW_KEY, S.activityView); } catch (e) { /* private mode */ }
+      render();
+    }
+    else if (a === "toggle-month") {
+      const m = el.dataset.month;
+      S.monthOpen = S.monthOpen || {};
+      const open = el.getAttribute("aria-expanded") === "true";
+      S.monthOpen[m] = !open;
+      render();
+    }
     else if (a === "edit-tx") {
       const list = el.dataset.kind === "expense" ? S.data.expenses : S.data.income;
       const r = list.find((x) => x.id === el.dataset.id);
