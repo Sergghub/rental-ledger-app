@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.10";
+  const APP_VERSION = "2.0.11";
   const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
@@ -211,6 +211,47 @@
     });
     return s + `</svg><div class="chart-tooltip" hidden role="tooltip"></div></div><div class="legend"><span><i style="background:${green}"></i>Income</span><span><i style="background:${red}"></i>Expenses</span></div>`;
   }
+  /* ---------------------------------------------------------------- P&L expense grouping (2.0.11, shared core RL.expenseLineGroups) */
+  const PNL_GROUPS_KEY = "rl.pnlGroups";
+  function pnlGroupState() {
+    try {
+      const g = JSON.parse(localStorage.getItem(PNL_GROUPS_KEY) || "{}") || {};
+      return { expanded: Array.isArray(g.expanded) ? g.expanded : [], all: !!g.all };
+    } catch (e) { return { expanded: [], all: false }; }
+  }
+  function pnlGroupOpen(key) {
+    const st = pnlGroupState();
+    return st.all || st.expanded.includes(key);
+  }
+  function savePnlGroups(st) {
+    try { localStorage.setItem(PNL_GROUPS_KEY, JSON.stringify({ expanded: [...new Set(st.expanded)], all: !!st.all })); } catch (e) { /* private mode */ }
+  }
+  function pnlGroupButtonsHTML(expByCat) {
+    const groups = RL.expenseLineGroups(expByCat).groups.filter((g) => g.expandable);
+    if (!groups.length) return "";
+    return `<span class="stmt-group-btns no-print"><button type="button" class="linkbtn" data-action="pnl-expand-all">Expand all</button><span aria-hidden="true">·</span><button type="button" class="linkbtn" data-action="pnl-collapse-all">Collapse all</button></span>`;
+  }
+  function pnlExpenseGroupsHTML(expByCat, r, note) {
+    const { groups } = RL.expenseLineGroups(expByCat);
+    return groups.map((g) => {
+      if (!g.expandable) {
+        const it = g.items[0];
+        const n = [it.category !== g.label ? it.category : "", note(it.category)].filter(Boolean).join(" · ");
+        return r(`E${g.line} ${g.label}`, g.amount, n);
+      }
+      const open = pnlGroupOpen(g.key);
+      const id = `pnl-group-${g.key}`;
+      return `<div class="stmt-group${open ? " open" : ""}">
+        <button type="button" class="r stmt-group-head" data-action="pnl-toggle-group" data-key="${esc(g.key)}" aria-expanded="${open}" aria-controls="${id}">
+          <span><span class="chev" aria-hidden="true">${open ? "▾" : "▸"}</span><span class="cb-line">E${esc(g.line)}</span>${esc(g.label)}<span class="note stmt-group-count">${g.items.length} categories</span></span><span>${fmt.format(g.amount)}</span>
+        </button>
+        <div class="stmt-group-body" id="${id}"${open ? "" : " hidden"}>
+          ${g.items.map((it) => `<div class="r stmt-sub"><span>${esc(it.category)}${note(it.category) ? `<span class="note">${esc(note(it.category))}</span>` : ""}</span><span>${fmt.format(it.amount)}</span></div>`).join("")}
+        </div>
+      </div>`;
+    }).join("");
+  }
+
   function statementHTML(p) {
     const r = (label, v, note) => `<div class="r"><span>${esc(label)}${note ? `<span class="note">${esc(note)}</span>` : ""}</span><span>${fmt.format(v)}</span></div>`;
     const cats = [...RL.EXPENSE_CATEGORIES.filter((c) => p.expensesByCategory[c]), ...Object.keys(p.expensesByCategory).filter((c) => !RL.EXPENSE_CATEGORIES.includes(c))];
@@ -219,8 +260,8 @@
       <div class="sec">Income</div>
       ${Object.keys(p.incomeByType).length ? Object.entries(p.incomeByType).map(([k, v]) => r(k, v, k === RL.DEPOSIT_KEPT_LABEL ? "Deposits you kept this year" : "")).join("") : `<p class="muted">No income in ${p.year}.</p>`}
       <div class="r tot"><span>Total income</span><span class="pos">${fmt.format(p.totalIncome)}</span></div>
-      <div class="sec">Expenses</div>
-      ${cats.length ? cats.map((c) => r(c, p.expensesByCategory[c], note(c))).join("") : `<p class="muted">No expenses in ${p.year}.</p>`}
+      <div class="sec stmt-exp-head"><span>Expenses</span>${pnlGroupButtonsHTML(p.expensesByCategory)}</div>
+      ${cats.length ? pnlExpenseGroupsHTML(p.expensesByCategory, r, note) : `<p class="muted">No expenses in ${p.year}.</p>`}
       <div class="r tot"><span>Total expenses</span><span class="neg">${fmt.format(p.totalExpenses)}</span></div>
       <div class="r tot" style="font-size:1.05rem"><span>Net income</span><span class="${p.net >= 0 ? "pos" : "neg"}">${fmt.format(p.net)}</span></div>
       ${r(`Security deposits held at end of ${p.year} (liability, not income)`, p.depositsHeld)}
@@ -1653,6 +1694,19 @@
     } else if (a === "save-prefs") { S.cfg.defaultProperty = val("cfg-prop"); saveCfg(S.cfg); toast("Saved on this device"); }
     else if (a === "kind") { S.kind = el.dataset.kind; render(); }
     else if (a === "clear-cat-filter") { S.catFilter = null; render(); }
+    else if (a === "pnl-toggle-group") {
+      const key = el.dataset.key;
+      const st = pnlGroupState();
+      const open = el.getAttribute("aria-expanded") === "true";
+      let expanded = st.expanded.filter((k) => k !== key);
+      if (st.all && open) expanded = [...document.querySelectorAll('.stmt-group-head[aria-expanded="true"]')].map((b) => b.dataset.key).filter((k) => k !== key);
+      else if (!open) expanded.push(key);
+      savePnlGroups({ expanded, all: false });
+      render();
+      return;
+    }
+    else if (a === "pnl-expand-all") { savePnlGroups({ expanded: [], all: true }); render(); return; }
+    else if (a === "pnl-collapse-all") { savePnlGroups({ expanded: [], all: false }); render(); return; }
     else if (a === "activity-view") {
       S.activityView = el.dataset.view === "list" ? "list" : "month";
       try { localStorage.setItem(ACTIVITY_VIEW_KEY, S.activityView); } catch (e) { /* private mode */ }

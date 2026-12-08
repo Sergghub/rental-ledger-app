@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="rl-version" content="2.0.10">
+<meta name="rl-version" content="2.0.11">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://api.github.com https://cdn.jsdelivr.net data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'self' blob:; object-src 'self' blob:">
 <meta name="referrer" content="no-referrer">
@@ -267,6 +267,19 @@
     .home-grid { display: grid; grid-template-columns: 1.15fr .85fr; gap: 16px; align-items: start; }
     .prop-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
   }
+  /* P&L expense grouping (2.0.11) */
+  .stmt .stmt-exp-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+  .stmt-group-btns { font-size: .78rem; font-weight: 600; text-transform: none; letter-spacing: 0; display: inline-flex; gap: 4px; align-items: baseline; }
+  .stmt-group-btns .linkbtn { padding: 2px 4px; font-size: .78rem; }
+  .stmt .stmt-group-head { width: 100%; border: 0; border-bottom: 1px dashed var(--line); background: none; color: inherit; font: inherit; font-size: .92rem; font-weight: 700; text-align: left; cursor: pointer; }
+  .stmt-group-head .chev { display: inline-block; width: 14px; color: var(--ink-soft); }
+  .stmt-group-count { display: inline; margin-left: 6px; font-weight: 400; }
+  .stmt .stmt-group-body .stmt-sub { padding-left: 28px; font-size: .86rem; color: var(--ink-soft); }
+  @media print {
+    .no-print, nav.tabs, header.top { display: none !important; }
+    .stmt-group-body[hidden] { display: block !important; }
+    .stmt-group-head .chev { visibility: hidden; }
+  }
 </style>
 </head>
 <body>
@@ -274,7 +287,7 @@
 <div id="sheet-root"></div>
 <div id="receipt-viewer-root"></div>
 <div id="toast-root"></div>
-<script src="core.js?v=2.0.10"></script>
-<script src="app.js?v=2.0.10"></script>
+<script src="core.js?v=2.0.11"></script>
+<script src="app.js?v=2.0.11"></script>
 </body>
 </html>

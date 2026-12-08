@@ -856,6 +856,38 @@
     return { expenses: rows, totalExpenses: total, kpiExpenses: p.totalExpenses,
       income, totalIncome: incomeTotal, kpiIncome: p.totalIncome };
   }
+  /* ---------------------------------------------------------------- P&L expense grouping (2.0.11) */
+  // Groups the P&L "expenses by category" map under Schedule E lines, using the same line mapping as
+  // categoryBreakdown (chart). Lines stay in Schedule E order (5 ... 19). Each group:
+  //   { key: "E17", line: "17", label, amount (subtotal), items: [{ category, amount }] }
+  // items are the categories that have an amount, in the line's own order, unknown categories last.
+  // Group subtotals always add up to the sum of the categories (the P&L Total expenses).
+  function expenseLineGroups(expensesByCategory) {
+    const cats = expensesByCategory || {};
+    const groups = [];
+    const used = new Set();
+    for (const [num, label, keys] of SCHEDULE_E_LINES) {
+      const ks = keys.filter((k) => k !== "__depreciation_estimate__");
+      ks.forEach((k) => used.add(k));
+      const items = ks.filter((k) => Number(cats[k])).map((k) => ({ category: k, amount: r2(Number(cats[k])) }));
+      if (items.length) groups.push({ key: `E${num}`, line: num, label, amount: r2(items.reduce((s, i) => s + i.amount, 0)), items });
+    }
+    for (const [k, v] of Object.entries(cats)) {
+      if (used.has(k) || !Number(v)) continue;     // unknown category -> Schedule E line 19 Other
+      let other = groups.find((g) => g.key === "E19");
+      if (!other) {
+        const def = SCHEDULE_E_LINES.find(([num]) => num === "19");
+        other = { key: "E19", line: "19", label: def[1], amount: 0, items: [] };
+        groups.push(other);
+      }
+      other.items.push({ category: k, amount: r2(Number(v)) });
+      other.amount = r2(other.amount + Number(v));
+    }
+    const total = r2(groups.reduce((s, g) => s + g.amount, 0));
+    groups.forEach((g) => { g.expandable = g.items.length > 1; });
+    return { groups, total };
+  }
+
   // The categories behind a breakdown key (for the Activity category filter).
   function breakdownCategories(key) {
     if (String(key).startsWith("I:")) return { kind: "income", label: key.slice(2), categories: [key.slice(2)] };
@@ -2055,7 +2087,7 @@
     normVendor, rulesFromText, rulesText, learn, mergeRules, suggestCategory, displayName,
     parseAll, validateFile, prepare, textsFor, learnFromSave, normText, pyDumps,
     depositKeptAmount, depositsHeld, depositsKeptInYear, depositCandidates, convertIncomeToDeposits,
-    mileageRateFor, mileageSummary, homeOfficeDeduction, pnl, categoryBreakdown, breakdownCategories, scheduleEExpenseKey, monthEstimateItems, activityMonths, duplicateKey, findDuplicates, missingProperty, checkEntry,
+    mileageRateFor, mileageSummary, homeOfficeDeduction, pnl, categoryBreakdown, expenseLineGroups, breakdownCategories, scheduleEExpenseKey, monthEstimateItems, activityMonths, duplicateKey, findDuplicates, missingProperty, checkEntry,
     rentRoll, cashFlowByMonth, cashOnCash, cashOnCashAll, describe, receiptPathFor,
     GitHubLedger, fetchTransport, bytesToB64, b64ToBytes, asUint8, looksLikePdf, looksLikeImage, receiptLooksValid, parseReceipt, findAmounts, findDate,
     DEFAULT_TAX_RATE, DEFAULT_LAND_PERCENT, DEPRECIATION_YEARS, PROP13_CAP, SCHEDULE_E_LINES, SCHEDULE_E_NOTE,
