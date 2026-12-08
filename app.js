@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.9";
+  const APP_VERSION = "2.0.10";
   const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
@@ -361,13 +361,53 @@
       <p class="muted">Market values are the estimates you enter under Properties (e.g. Zillow, Redfin, Realtor.com); they are not booked in the P&amp;L or tax package.</p>
     </div>`;
   }
+  /* ---------------------------------------------------------------- Category breakdown chart (2.0.10) */
+  const pctText = (v) => (v == null ? "" : `${Number(v).toFixed(1)}%`);
+  function categoryBarsHTML(rows, kind, emptyText) {
+    if (!rows.length) return `<p class="muted">${emptyText}</p>`;
+    const max = Math.max(...rows.map((r) => r.amount), 0.01);
+    return `<div class="bars cat-bars">${rows.map((r) => {
+      const tip = `${r.label}, ${fmt.format(r.amount)}, ${pctText(r.percent)} of ${kind === "income" ? "income" : "expenses"}`;
+      return `<button type="button" class="b cat-bar" data-key="${esc(r.key)}" data-label="${esc(r.label)}" data-amount="${r.amount}" data-percent="${r.percent == null ? "" : r.percent}" data-kind="${kind}" title="${esc(tip)}" aria-label="${esc(tip)}. Open in Activity.">
+        <span class="cb-name">${kind === "expense" && r.line ? `<span class="cb-line">E${esc(r.line)}</span>` : ""}${esc(r.label)}</span>
+        <span class="cb-val"><span class="cb-amt">${fmt.format(r.amount)}</span><span class="cb-pct">${pctText(r.percent)}</span></span>
+        <span class="track"><span class="fill${kind === "income" ? " income" : ""}" style="width:${(r.amount / max * 100).toFixed(1)}%"></span></span></button>`;
+    }).join("")}</div>`;
+  }
+  function categoryChartHTML() {
+    const b = RL.categoryBreakdown(S.data, S.year, S.prop || null);
+    const scope = `${esc(S.prop || "All properties")} · ${S.year}`;
+    return `<div class="card cat-card"><h2>Expenses by Schedule E category</h2>
+      <p class="muted cb-sub">${scope} · total ${fmt.format(b.totalExpenses)} (same as the Expenses tile)</p>
+      ${categoryBarsHTML(b.expenses, "expense", `No expenses in ${S.year}.`)}
+      ${b.income.length ? `<details class="income-breakdown"><summary>Income by type · total ${fmt.format(b.totalIncome)}</summary>
+        ${categoryBarsHTML(b.income, "income", "")}</details>` : ""}
+      <p class="muted cb-foot">Hover or focus a bar for details; tap it once for details and again to see those entries in Activity.</p>
+    </div>`;
+  }
+  function categoryFilterChipHTML() {
+    const f = S.catFilter;
+    if (!f) return "";
+    return `<div class="chips cat-filter-row"><span class="chip on cat-filter">${f.kind === "income" ? "Income type" : "Category"}: ${esc(f.label)}<button type="button" class="chip-x" data-action="clear-cat-filter" aria-label="Clear category filter">✕</button></span></div>`;
+  }
+  function rowMatchesCatFilter(r) {
+    const f = S.catFilter;
+    if (!f) return true;
+    if (f.kind === "expense") return r.kind === "expense" && f.categories.includes(r.category || "");
+    return r.kind === "income" && f.categories.includes(r.type || "");
+  }
+  function estimateMatchesCatFilter(e) {
+    const f = S.catFilter;
+    if (!f) return true;
+    if (e.estimate === "deposit") return f.kind === "income" && f.categories.includes(RL.DEPOSIT_KEPT_LABEL);
+    return f.kind === "expense" && f.categories.includes(e.label);
+  }
+
   function homeView() {
     const p = RL.pnl(S.data, S.year, S.prop || null);
     const flow = RL.cashFlowByMonth(S.data, S.year, S.prop || null);
     const coc = S.prop ? RL.cashOnCash(S.data, S.year, S.prop) : RL.cashOnCashAll(S.data, S.year);
     const n = checksCount();
-    const exp = Object.entries(p.expensesByCategory).sort((a, b) => b[1] - a[1]);
-    const bmax = Math.max(1, ...exp.map((e) => e[1]));
     return `${filters(true)}
       ${n ? `<button class="banner" style="width:100%;text-align:left;border:none;font:inherit;color:inherit" data-action="goto" data-tab="checks">⚠️ <b>${n} thing${n === 1 ? "" : "s"} to check</b> — possible duplicates, missing property, or deposits recorded as income. Tap to review.</button>` : ""}
       ${missingPropsBanner()}
@@ -383,10 +423,7 @@
       <div class="home-grid">
         <div class="card"><h2>P&amp;L · ${esc(S.prop || "All properties")} · ${S.year}</h2>${statementHTML(p)}</div>
         <div>${estimatesHTML()}
-          ${exp.length ? `<div class="card"><h2>Expenses by category</h2><div class="bars">${exp.map(([k, v]) => {
-            const tip = `${k}, ${fmt.format(v)}`;
-            return `<div class="b" data-label="${esc(k)}" data-amount="${v}" tabindex="0" title="${esc(tip)}" aria-label="${esc(tip)}"><span>${esc(k)}</span><span>${fmt.format(v)}</span><span class="track"><span class="fill" style="width:${(v / bmax * 100).toFixed(1)}%"></span></span></div>`;
-          }).join("")}<div class="chart-tooltip" hidden role="tooltip"></div></div></div>` : ""}
+          ${categoryChartHTML()}
         </div>
       </div>
       <div class="toolbar">
@@ -410,6 +447,7 @@
       ...(S.kind !== "expense" ? S.data.income.map((r) => ({ ...r, kind: "income" })) : []),
     ];
     if (S.prop) rows = rows.filter((r) => r.property === S.prop);
+    if (S.catFilter) rows = rows.filter(rowMatchesCatFilter);
     if (q) rows = rows.filter((r) => [r.date, r.vendor, r.type, r.category, r.property, r.notes, r.amount.toFixed(2), String(r.amount)].join(" ").toLowerCase().includes(q));
     else rows = rows.filter((r) => r.date.startsWith(String(S.year)));
     rows.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
@@ -489,17 +527,20 @@
     }
     if (month) html += "</div>";
     let body;
-    if (!rows.length) body = `<div class="center muted">Nothing here yet.</div>`;
-    else if (mode === "month") {
-      const estimates = RL.monthEstimateItems(S.data, { prop: S.prop, kind: S.kind, search: S.search, year: S.year });
-      body = activityMonthsHTML(rows, estimates);
-    } else body = activityTable(shown) + `<div class="phone-only">${html}</div>`;
+    const estimates = mode === "month" || S.catFilter
+      ? RL.monthEstimateItems(S.data, { prop: S.prop, kind: S.kind, search: S.search, year: S.year }).filter(estimateMatchesCatFilter)
+      : [];
+    if (!rows.length && !estimates.length) body = `<div class="center muted">${S.catFilter ? "No entries for this category." : "Nothing here yet."}</div>`;
+    else if (mode === "month") body = activityMonthsHTML(rows, estimates);
+    else body = activityTable(shown) + `<div class="phone-only">${html}</div>`
+      + (estimates.length ? `<div class="card est-card"><div class="muted" style="font-size:.8rem">Included in the Home totals (not transactions)</div>${estimateRowsHTML(estimates)}</div>` : "");
     return `<input type="search" id="search" placeholder="Search vendor, notes, amount…" value="${esc(S.search)}" data-input="search" autocomplete="off">
       <div class="activity-bar">
         <div class="chips">${[["all", "All"], ["expense", "Expenses"], ["income", "Income"]].map(([k, l]) => `<button class="chip${S.kind === k ? " on" : ""}" data-action="kind" data-kind="${k}">${l}</button>`).join("")}</div>
         ${activityToggleHTML(mode)}
       </div>
       ${q ? `<p class="muted">${rows.length} match${rows.length === 1 ? "" : "es"} in all years.</p>` : filters(true)}
+      ${categoryFilterChipHTML()}
       ${body}
       ${mode === "list" && rows.length > shown.length ? `<p class="muted">Showing the newest 300. Search to narrow it down.</p>` : ""}
       ${mode === "month" && rows.length ? `<p class="muted month-foot">Month totals use the same rules as Home: income includes security deposits you kept, and expenses include standard mileage${S.prop ? "" : " and the home-office deduction (shown in December)"}. Those estimates are listed in italics inside the month.</p>` : ""}`;
@@ -1611,6 +1652,7 @@
       localStorage.removeItem(TOKEN_KEY); S.ledger = null; S.data = null; S.status = "setup"; render(); toast("Token removed from this browser");
     } else if (a === "save-prefs") { S.cfg.defaultProperty = val("cfg-prop"); saveCfg(S.cfg); toast("Saved on this device"); }
     else if (a === "kind") { S.kind = el.dataset.kind; render(); }
+    else if (a === "clear-cat-filter") { S.catFilter = null; render(); }
     else if (a === "activity-view") {
       S.activityView = el.dataset.view === "list" ? "list" : "month";
       try { localStorage.setItem(ACTIVITY_VIEW_KEY, S.activityView); } catch (e) { /* private mode */ }
@@ -1808,9 +1850,9 @@
     tip.style.top = top + "px";
   }
   function hideChartTips(exceptHost) {
-    document.querySelectorAll(".chart-wrap, .bars").forEach((host) => {
+    document.querySelectorAll(".chart-wrap, .bars, .cat-card").forEach((host) => {
       if (host === exceptHost) return;
-      const tip = host.querySelector(".chart-tooltip");
+      const tip = [...host.children].find((c) => c.classList && c.classList.contains("chart-tooltip")) || (host.classList.contains("bars") ? host.querySelector(".chart-tooltip") : null);
       if (tip) tip.hidden = true;
       host.querySelectorAll(".is-hover").forEach((el) => el.classList.remove("is-hover"));
     });
@@ -1833,13 +1875,13 @@
     positionChartTip(host, tip, anchor, ev && ev.clientX, ev && ev.clientY);
   }
   function showCategoryTip(row, ev) {
-    const host = row.closest(".bars");
+    const host = row.closest(".cat-card") || row.closest(".bars");
     if (!host) return;
     hideKpiHelp();
     hideChartTips(host);
     host.querySelectorAll(".is-hover").forEach((el) => el.classList.remove("is-hover"));
     row.classList.add("is-hover");
-    let tip = host.querySelector(".chart-tooltip");
+    let tip = [...host.children].find((c) => c.classList && c.classList.contains("chart-tooltip"));
     if (!tip) {
       tip = document.createElement("div");
       tip.className = "chart-tooltip";
@@ -1848,9 +1890,32 @@
       host.appendChild(tip);
     }
     const amount = Number(row.dataset.amount);
-    tip.innerHTML = `<div class="tip-h">${esc(row.dataset.label || "")}</div><div class="tip-row on"><span>Expenses</span><span>${fmt.format(amount)}</span></div>`;
-    positionChartTip(host, tip, row, ev && ev.clientX, ev && ev.clientY);
+    const kind = row.dataset.kind === "income" ? "Income" : "Expenses";
+    const pctv = row.dataset.percent;
+    tip.innerHTML = `<div class="tip-h">${esc(row.dataset.label || "")}</div><div class="tip-row on"><span>${kind}</span><span>${fmt.format(amount)}</span></div>`
+      + (pctv !== undefined && pctv !== "" ? `<div class="tip-row"><span>Share of ${kind.toLowerCase()}</span><span>${Number(pctv).toFixed(1)}%</span></div>` : "")
+      + (row.classList.contains("cat-bar") ? `<div class="tip-hint">${tipIsTouch ? "Tap again" : "Click"} to see these entries in Activity</div>` : "");
+    if (host.classList.contains("cat-card")) positionFloatingTip(tip, row);
+    else positionChartTip(host, tip, row, ev && ev.clientX, ev && ev.clientY);
   }
+  // Category chart: float the tooltip above the bar (below if there is no room), kept inside the viewport,
+  // so it never covers the neighbouring bars' amounts.
+  function positionFloatingTip(tip, anchor) {
+    tip.hidden = false;
+    tip.classList.add("floating");
+    const pad = 8, gap = 8;
+    const br = anchor.getBoundingClientRect();
+    const tr = tip.getBoundingClientRect();
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const below = br.top - gap - tr.height < pad;
+    let top = below ? br.bottom + gap : br.top - gap - tr.height;
+    let left = br.left + br.width / 2 - tr.width / 2;
+    left = Math.max(pad, Math.min(left, vw - tr.width - pad));
+    top = Math.max(pad, Math.min(top, vh - tr.height - pad));
+    tip.style.left = left + "px";
+    tip.style.top = top + "px";
+  }
+  let tipIsTouch = false;
   function chartTarget(el) {
     const col = el && el.closest && el.closest(".chart-col");
     if (col) return { kind: "cash", col, bar: el.closest(".chart-bar") };
@@ -1892,7 +1957,31 @@
     if (tip) tip.hidden = true;
     host.querySelectorAll(".is-hover").forEach((el) => el.classList.remove("is-hover"));
   });
+  function drillToActivity(bar) {
+    const info = RL.breakdownCategories(bar.dataset.key);
+    if (!info) return;
+    S.catFilter = { key: bar.dataset.key, kind: info.kind, label: info.label, categories: info.categories };
+    S.kind = "all";
+    S.search = "";
+    S.tab = "activity"; S.page = "";
+    hideChartTips();
+    window.scrollTo(0, 0);
+    render();
+  }
+  let lastTouchBar = null;
+  document.addEventListener("click", (e) => {
+    const bar = e.target.closest && e.target.closest(".cat-bar");
+    if (!bar) return;
+    if (e.detail === 0) { drillToActivity(bar); return; }       // keyboard Enter / Space
+    if (lastTouchBar === bar) { lastTouchBar = null; drillToActivity(bar); return; }  // second tap
+    if (bar.dataset.touchTip === "1") { bar.dataset.touchTip = ""; lastTouchBar = bar; return; }  // first tap: tooltip only
+    drillToActivity(bar);                                          // mouse click
+  });
   document.addEventListener("pointerdown", (e) => {
+    const cb = e.target.closest && e.target.closest(".cat-bar");
+    if (e.pointerType === "touch" && cb) { tipIsTouch = true; if (lastTouchBar !== cb) cb.dataset.touchTip = "1"; }
+    else if (cb) tipIsTouch = false;
+    else lastTouchBar = null;
     const t = chartTarget(e.target);
     if (t) {
       if (t.kind === "cash") showCashFlowTip(t.col, t.bar, e);

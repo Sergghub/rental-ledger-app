@@ -815,6 +815,56 @@
       depositsHeld: depositsHeld(data, prop, `${year}-12-31`), mileage: mil, homeOffice: ho };
   }
 
+  /* ---------------------------------------------------------------- Category breakdown (2.0.10) */
+  // Expenses grouped by Schedule E line, from the same pnl() categories as the Home Expenses KPI
+  // (recorded expenses + standard mileage + home office on all properties). The 27.5-year
+  // depreciation estimate is not included, so the total equals the Home Expenses KPI.
+  function scheduleEExpenseKey(cat) {
+    for (const [num, label, keys] of SCHEDULE_E_LINES) if (keys.includes(cat)) return `E${num}`;
+    return "E19";
+  }
+  function categoryBreakdown(data, year, prop) {
+    const p = pnl(data, year, prop);
+    const cats = p.expensesByCategory;
+    const rows = [];
+    const used = new Set();
+    for (const [num, label, keys] of SCHEDULE_E_LINES) {
+      const ks = keys.filter((k) => k !== "__depreciation_estimate__");
+      ks.forEach((k) => used.add(k));
+      const amount = r2(ks.reduce((s, k) => s + (Number(cats[k]) || 0), 0));
+      if (amount) rows.push({ key: `E${num}`, line: num, label, amount, categories: ks });
+    }
+    for (const [k, v] of Object.entries(cats)) {
+      if (used.has(k) || !v) continue;           // unknown category -> Schedule E line 19 Other
+      let other = rows.find((r) => r.key === "E19");
+      if (!other) {
+        const def = SCHEDULE_E_LINES.find(([num]) => num === "19");
+        other = { key: "E19", line: "19", label: def[1], amount: 0, categories: def[2].slice() };
+        rows.push(other);
+      }
+      other.amount = r2(other.amount + v);
+      other.categories.push(k);
+    }
+    const total = r2(rows.reduce((s, r) => s + r.amount, 0));
+    rows.forEach((r) => { r.percent = total ? round(r.amount / total * 100, 1) : null; });
+    rows.sort((a, b) => (b.amount - a.amount) || cmp(a.label, b.label));
+    const income = Object.entries(p.incomeByType).filter(([, v]) => v)
+      .map(([label, v]) => ({ key: `I:${label}`, label, amount: r2(v), categories: [label] }));
+    const incomeTotal = r2(income.reduce((s, r) => s + r.amount, 0));
+    income.forEach((r) => { r.percent = incomeTotal ? round(r.amount / incomeTotal * 100, 1) : null; });
+    income.sort((a, b) => (b.amount - a.amount) || cmp(a.label, b.label));
+    return { expenses: rows, totalExpenses: total, kpiExpenses: p.totalExpenses,
+      income, totalIncome: incomeTotal, kpiIncome: p.totalIncome };
+  }
+  // The categories behind a breakdown key (for the Activity category filter).
+  function breakdownCategories(key) {
+    if (String(key).startsWith("I:")) return { kind: "income", label: key.slice(2), categories: [key.slice(2)] };
+    for (const [num, label, keys] of SCHEDULE_E_LINES) {
+      if (`E${num}` === key) return { kind: "expense", label, categories: keys.filter((k) => k !== "__depreciation_estimate__") };
+    }
+    return null;
+  }
+
   /* ---------------------------------------------------------------- Activity by month (2.0.9) */
   // Same components as pnl(): income rows + kept deposits (by resolved date); expense rows + standard
   // mileage (by trip date) + the home-office deduction (all-properties view only, put in December).
@@ -2005,7 +2055,7 @@
     normVendor, rulesFromText, rulesText, learn, mergeRules, suggestCategory, displayName,
     parseAll, validateFile, prepare, textsFor, learnFromSave, normText, pyDumps,
     depositKeptAmount, depositsHeld, depositsKeptInYear, depositCandidates, convertIncomeToDeposits,
-    mileageRateFor, mileageSummary, homeOfficeDeduction, pnl, monthEstimateItems, activityMonths, duplicateKey, findDuplicates, missingProperty, checkEntry,
+    mileageRateFor, mileageSummary, homeOfficeDeduction, pnl, categoryBreakdown, breakdownCategories, scheduleEExpenseKey, monthEstimateItems, activityMonths, duplicateKey, findDuplicates, missingProperty, checkEntry,
     rentRoll, cashFlowByMonth, cashOnCash, cashOnCashAll, describe, receiptPathFor,
     GitHubLedger, fetchTransport, bytesToB64, b64ToBytes, asUint8, looksLikePdf, looksLikeImage, receiptLooksValid, parseReceipt, findAmounts, findDate,
     DEFAULT_TAX_RATE, DEFAULT_LAND_PERCENT, DEPRECIATION_YEARS, PROP13_CAP, SCHEDULE_E_LINES, SCHEDULE_E_NOTE,
