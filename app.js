@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.12";
+  const APP_VERSION = "2.0.13";
   const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
@@ -576,7 +576,7 @@
     else if (mode === "month") body = activityMonthsHTML(rows, estimates);
     else body = activityTable(shown) + `<div class="phone-only">${html}</div>`
       + (estimates.length ? `<div class="card est-card"><div class="muted" style="font-size:.8rem">Included in the Home totals (not transactions)</div>${estimateRowsHTML(estimates)}</div>` : "");
-    return `<input type="search" id="search" placeholder="Search vendor, notes, amount…" value="${esc(S.search)}" data-input="search" autocomplete="off">
+    return `${dueBannerHTML(false)}<input type="search" id="search" placeholder="Search vendor, notes, amount…" value="${esc(S.search)}" data-input="search" autocomplete="off">
       <div class="activity-bar">
         <div class="chips">${[["all", "All"], ["expense", "Expenses"], ["income", "Income"]].map(([k, l]) => `<button class="chip${S.kind === k ? " on" : ""}" data-action="kind" data-kind="${k}">${l}</button>`).join("")}</div>
         ${activityToggleHTML(mode)}
@@ -589,7 +589,7 @@
   }
 
   const STATUS_LABEL = { paid: "Paid", late: "Late", partial: "Part", unpaid: "Unpaid", due: "Due", none: "" };
-  /* ---------------------------------------------------------------- Recurring (2.0.12) */
+  /* ---------------------------------------------------------------- Recurring (2.0.13) */
   const FREQ_WORD = { monthly: "month", quarterly: "quarter", annual: "year" };
   function dueItems() { return S.data ? RL.dueRecurring(S.data, today()) : []; }
   function dueSummary(items) {
@@ -715,15 +715,55 @@
         <label class="f">Repeats<select id="tx-rfreq">${RL.RECURRING_FREQUENCIES.map((f) => `<option value="${f}">${RL.FREQUENCY_LABEL[f]}</option>`).join("")}</select></label>
         <div class="row"><label class="f" style="flex:1">Day of month<input id="tx-rday" type="number" min="1" max="31" inputmode="numeric" value="${Number(d.slice(8, 10)) || ""}"></label>
           <label class="f" style="flex:2">Ends (optional)<input id="tx-rend" type="date"></label></div>
+        <div id="catchup-wrap" style="display:none">
+          <label class="check"><input type="checkbox" id="tx-catchup" data-testid="catch-up" checked> Also post due entries through today</label>
+          <p class="muted" id="catchup-hint" data-testid="catch-up-hint" style="margin:4px 0 0"></p></div>
         <p class="muted">This entry counts as the first one. The next shows up as due on its date.</p></div>`;
+  }
+  // Live hint for "Also post due entries through today": shown only when the entry's date leaves earlier periods due.
+  let catchUpKind = "expense";
+  function catchUpItemsFromForm() {
+    const cb = $("tx-recur");
+    if (!cb || !cb.checked) return [];
+    const kind = catchUpKind;
+    const date = val("tx-date");
+    const amount = Number(val("tx-amount").replace(/[$,\s]/g, ""));
+    if (!date) return [];
+    const rec = { date, amount, property: val("tx-property"), notes: val("tx-notes") };
+    if (kind === "expense") { rec.vendor = val("tx-vendor"); rec.category = val("tx-category"); } else { rec.type = val("tx-type"); }
+    const day = Math.trunc(Number(val("tx-rday")));
+    const opts = { frequency: val("tx-rfreq"), end_date: val("tx-rend") };
+    if (day >= 1 && day <= 31) opts.day_of_month = day;
+    const editingId = (S.sheet && !S.sheet.isNew && S.sheet.rec && S.sheet.rec.id) || "";
+    return RL.previewRecurringCatchUp(S.data, kind, rec, opts, today(), editingId);
+  }
+  function shortDate(iso, withYear) {
+    const [y, m, d] = iso.split("-").map(Number);
+    return `${MONTHS[m - 1]} ${d}${withYear ? ", " + y : ""}`;
+  }
+  function catchUpHintText(items) {
+    if (!items.length) return "";
+    const a = items[0].date, b = items[items.length - 1].date;
+    const span = items.length === 1 ? niceDate(a) : `${shortDate(a, a.slice(0, 4) !== b.slice(0, 4))} – ${shortDate(b, a.slice(0, 4) !== b.slice(0, 4))}`;
+    const total = items.reduce((s, i) => s + i.amount, 0);
+    return `${items.length} ${items.length === 1 ? "entry" : "entries"}: ${span}${items.length > 1 ? ` (${fmt.format(total)})` : ""}`;
+  }
+  function updateCatchUp() {
+    const wrap = $("catchup-wrap"); if (!wrap) return;
+    const items = catchUpItemsFromForm();
+    wrap.style.display = items.length ? "" : "none";
+    $("catchup-hint").textContent = items.length ? catchUpHintText(items) + (items.length === 1 ? "" : ". Saving adds them to your ledger.") : "";
   }
   function wireMakeRecurring() {
     const cb = $("tx-recur"); if (!cb) return;
+    catchUpKind = (S.sheet && S.sheet.kind) || "expense";
     const day = $("tx-rday"), date = $("tx-date");
     let dayTouched = false;
-    cb.addEventListener("change", () => { $("recur-opts").style.display = cb.checked ? "" : "none"; });
-    day.addEventListener("input", () => { dayTouched = true; });
-    date.addEventListener("change", () => { if (!dayTouched && date.value) day.value = Number(date.value.slice(8, 10)); });
+    cb.addEventListener("change", () => { $("recur-opts").style.display = cb.checked ? "" : "none"; updateCatchUp(); });
+    day.addEventListener("input", () => { dayTouched = true; updateCatchUp(); });
+    date.addEventListener("change", () => { if (!dayTouched && date.value) day.value = Number(date.value.slice(8, 10)); updateCatchUp(); });
+    ["tx-rfreq", "tx-rend"].forEach((id) => $(id).addEventListener("change", updateCatchUp));
+    ["tx-amount", "tx-vendor", "tx-property", "tx-category", "tx-type", "tx-notes"].forEach((id) => { const el = $(id); if (el) { el.addEventListener("input", updateCatchUp); el.addEventListener("change", updateCatchUp); } });
   }
   function recurringOptionsFromForm(kind, rec) {
     if (!$("tx-recur") || !$("tx-recur").checked) return { ok: true, template: null };
@@ -731,7 +771,8 @@
     if (!(day >= 1 && day <= 31)) return { ok: false, error: "Day of month must be between 1 and 31." };
     const end = val("tx-rend");
     if (end && end < rec.date) return { ok: false, error: "The end date is before this entry's date." };
-    try { return { ok: true, template: RL.recurringFromTransaction(kind, rec, { frequency: val("tx-rfreq"), day_of_month: day, end_date: end }) }; }
+    const catchUp = !!($("tx-catchup") && $("tx-catchup").checked && $("catchup-wrap") && $("catchup-wrap").style.display !== "none");
+    try { return { ok: true, catchUp, opts: { frequency: val("tx-rfreq"), day_of_month: day, end_date: end } }; }
     catch (e) { return { ok: false, error: e.message }; }
   }
 
@@ -1317,7 +1358,7 @@
     const amount = Number(val("tx-amount").replace(/[$,\s]/g, ""));
     const date = val("tx-date");
     if (!date || !(amount > 0)) { alert("Enter an amount above zero and a date."); return; }
-    const data = clone();
+    let data = clone();
     const old = id ? (kind === "expense" ? data.expenses : data.income).find((r) => r.id === id) : null;
     const rec = { ...(old || {}), id: id || RL.newId(), date, amount, property: val("tx-property"), notes: val("tx-notes") };
     let receipts = [];
@@ -1337,9 +1378,14 @@
     if (warnings.length && !confirm(warnings.join("\n\n") + "\n\nSave anyway?")) return;
     if (kind === "expense") data.expenses = old ? data.expenses.map((r) => (r.id === id ? rec : r)) : [rec, ...data.expenses];
     else data.income = old ? data.income.map((r) => (r.id === id ? rec : r)) : [rec, ...data.income];
-    if (recur.template) data.recurring = [...(data.recurring || []), recur.template];
+    let template = null, posted = [];
+    if (recur.opts) {
+      const r = RL.addRecurringFromTransaction(data, kind, rec, recur.opts, today(), recur.catchUp);
+      data = r.data; template = r.template; posted = r.posted;
+    }
     const what = `${kind === "expense" ? "Expense" : "Income"} saved — ${fmt.format(amount)}`;
-    if (await commit(data, receipts, recur.template ? `${what}. It will repeat ${RL.FREQUENCY_LABEL[recur.template.frequency].toLowerCase()}.` : what)) { closeSheet(); render(); }
+    const extra = posted.length ? ` Also posted ${posted.length} due ${posted.length === 1 ? "entry" : "entries"} through today.` : "";
+    if (await commit(data, receipts, template ? `${what}. It will repeat ${RL.FREQUENCY_LABEL[template.frequency].toLowerCase()}.${extra}` : what)) { closeSheet(); render(); }
   }
   async function deleteRow(listKey, id, what) {
     if (!confirm(`Delete this ${what}?`)) return;

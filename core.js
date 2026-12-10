@@ -736,6 +736,33 @@
     return t;
   }
 
+  // 2.0.13: "Also post due entries through today". Given a ledger that already holds the transaction being saved,
+  // add the template and post only THAT template's due entries up to today. Other templates are untouched.
+  // Returns { data, template, posted }.
+  function addRecurringFromTransaction(data, kind, rec, opts, todayIso, postThroughToday) {
+    const template = recurringFromTransaction(kind, rec, opts);
+    const withT = { ...data, recurring: [...(data.recurring || []), template] };
+    if (!postThroughToday) return { data: withT, template, posted: [] };
+    const keys = dueRecurring(withT, todayIso, template.id).map((i) => i.key);
+    if (!keys.length) return { data: withT, template, posted: [] };
+    const r = postRecurring(withT, todayIso, keys);
+    return { data: r.data, template: r.data.recurring.find((t) => t.id === template.id), posted: r.posted };
+  }
+  // What "Also post due entries through today" would add, for the live hint on the form (nothing is changed).
+  function previewRecurringCatchUp(data, kind, rec, opts, todayIso, editingId) {
+    let template;
+    try { template = recurringFromTransaction(kind, rec, opts); } catch (e) { return []; }
+    const listKey = kind === "income" ? "income" : "expenses";
+    const rows = [...(data[listKey] || [])];
+    const tx = { id: editingId || rec.id || "catch-up-preview", date: normalizeDate(rec.date), amount: Number(String(rec.amount).replace(/[$,\s]/g, "")) || 0,
+      property: strip(rec.property), notes: strip(rec.notes) };
+    if (kind === "income") { tx.type = rec.type; } else { tx.vendor = strip(rec.vendor); tx.category = rec.category; }
+    const i = editingId ? rows.findIndex((r) => r.id === editingId) : -1;
+    if (i >= 0) rows[i] = { ...rows[i], ...tx }; else rows.unshift(tx);
+    const probe = { ...data, [listKey]: rows, recurring: [...(data.recurring || []), template] };
+    return dueRecurring(probe, todayIso, template.id);
+  }
+
   /* ---------------------------------------------------------------- vendor_rules.json */
   function normVendor(name) {
     let s = String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -2256,6 +2283,7 @@
     EXPENSE_CATEGORIES, INCOME_TYPES, HEADERS, SYNCED_FILES, LOG, PROPS, RULES, DEPOSITS, LEASES, MILEAGE, TAX_SETTINGS, RECURRING,
     RECURRING_FREQUENCIES, FREQUENCY_LABEL, daysInMonth, clampedDate, cleanRecurring, recurringFromText, recurringText, recurringDates,
     recurringTxId, nextDueDate, dueRecurring, dueTotals, postRecurring, skipRecurring, recurringFromTransaction,
+    addRecurringFromTransaction, previewRecurringCatchUp,
     DEPOSIT_STATUSES, DEPOSIT_COLS, LEASE_COLS, MILEAGE_COLS, DEFAULT_MILEAGE_RATES, DEPOSIT_KEPT_LABEL, MILEAGE_LABEL,
     HOME_OFFICE_LABEL, LATE_GRACE_DAYS, HOME_OFFICE_ACTUAL_KEYS,
     LedgerError, SyncError, MSG, newId, r2, parseAmount, normalizeDate, normalizePeriod, localISODate, localTimestamp,
