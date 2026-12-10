@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.11";
+  const APP_VERSION = "2.0.12";
   const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
@@ -15,11 +15,11 @@
   const $ = (id) => document.getElementById(id);
   const val = (id) => (($(id) || {}).value || "").trim();
   const isWide = () => window.matchMedia("(min-width: 900px)").matches;
-  const MORE_TABS = new Set(["mileage", "deposits", "checks", "settings", "properties", "scan", "export"]);
+  const MORE_TABS = new Set(["mileage", "deposits", "recurring", "checks", "settings", "properties", "scan", "export"]);
   const DESKTOP_NAV = [
     ["home", "🏠", "Home"], ["activity", "🧾", "Activity"], ["add", "+", "Add"], ["rent", "🗓️", "Rent roll"],
     ["---", "", "Records"],
-    ["properties", "🏘️", "Properties"], ["deposits", "🔐", "Deposits"], ["mileage", "🚗", "Mileage & office"],
+    ["properties", "🏘️", "Properties"], ["recurring", "🔁", "Recurring"], ["deposits", "🔐", "Deposits"], ["mileage", "🚗", "Mileage & office"],
     ["scan", "📷", "Scan receipts"], ["checks", "✅", "Data checks"],
     ["---2", "", "Files"],
     ["export", "📦", "Export & tax"], ["settings", "⚙️", "Settings"],
@@ -451,6 +451,7 @@
     const n = checksCount();
     return `${filters(true)}
       ${n ? `<button class="banner" style="width:100%;text-align:left;border:none;font:inherit;color:inherit" data-action="goto" data-tab="checks">⚠️ <b>${n} thing${n === 1 ? "" : "s"} to check</b> — possible duplicates, missing property, or deposits recorded as income. Tap to review.</button>` : ""}
+      ${dueBannerHTML(false)}
       ${missingPropsBanner()}
       <div class="kpis">
         ${(() => { const h = incomeHelp(p); return kpiTileHTML("income", "Income", fmt.format(p.totalIncome), "pos", h.title, h.body, h.fact); })()}
@@ -588,6 +589,152 @@
   }
 
   const STATUS_LABEL = { paid: "Paid", late: "Late", partial: "Part", unpaid: "Unpaid", due: "Due", none: "" };
+  /* ---------------------------------------------------------------- Recurring (2.0.12) */
+  const FREQ_WORD = { monthly: "month", quarterly: "quarter", annual: "year" };
+  function dueItems() { return S.data ? RL.dueRecurring(S.data, today()) : []; }
+  function dueSummary(items) {
+    const t = RL.dueTotals(items);
+    const parts = [];
+    if (t.expenses) parts.push(`${fmt.format(t.expenses)} expenses`);
+    if (t.income) parts.push(`${fmt.format(t.income)} income`);
+    return parts.join(" · ");
+  }
+  function niceDate(iso) {
+    if (!iso) return "";
+    const [y, m, d] = iso.split("-").map(Number);
+    return `${MONTHS[m - 1]} ${d}, ${y}`;
+  }
+  function dueBannerHTML(inRecurring) {
+    const items = dueItems();
+    if (!items.length) return "";
+    return `<div class="banner rec-banner" data-testid="due-banner"><div class="rec-banner-text">🔁 <b>${items.length} recurring ${items.length === 1 ? "entry" : "entries"} due</b>${dueSummary(items) ? ` · ${dueSummary(items)}` : ""}</div>
+      <div class="rec-banner-actions"><button class="btn small" data-save data-action="post-due">Post all due</button>${inRecurring ? "" : `<button class="btn small secondary" data-action="goto" data-tab="recurring">Review</button>`}</div></div>`;
+  }
+  function dueListHTML(items) {
+    if (!items.length) return "";
+    return `<div class="group">Due now (${items.length})</div><div class="list" data-testid="due-list">${items.map((i) => `<div class="item rec-item">
+      <div class="main"><div class="t">${esc(i.vendor || i.category)}</div><div class="s">${esc([niceDate(i.date), i.kind === "income" ? "Income" : "Expense", i.property || "no property"].join(" · "))}</div></div>
+      <div class="amt ${i.kind === "income" ? "pos" : ""}">${fmt.format(i.amount)}</div>
+      <div class="rec-actions"><button class="btn small" data-save data-action="post-one" data-key="${esc(i.key)}">Post</button><button class="btn small secondary" data-action="skip-one" data-key="${esc(i.key)}">Skip</button></div></div>`).join("")}</div>`;
+  }
+  function recurringRowHTML(t) {
+    const next = t.active ? RL.nextDueDate(t, S.data) : "";
+    const freq = RL.FREQUENCY_LABEL[t.frequency];
+    const nextText = !t.active ? "" : next ? (next <= today() ? `due ${niceDate(next)}` : `next ${niceDate(next)}`) : "ended";
+    return `<div class="item rec-item${t.active ? "" : " paused"}" data-testid="recurring-row">
+      <button class="rec-main" data-action="edit-recurring" data-id="${esc(t.id)}"><div class="t">${esc(t.vendor || t.category)}${t.active ? "" : ` <span class="pill-mini">Paused</span>`}</div>
+        <div class="s">${esc([freq, `day ${t.day_of_month}`, t.property || "no property", nextText].filter(Boolean).join(" · "))}</div></button>
+      <div class="amt ${t.kind === "income" ? "pos" : ""}">${fmt.format(t.amount)}</div>
+      <button class="btn small secondary" data-action="toggle-recurring" data-id="${esc(t.id)}">${t.active ? "Pause" : "Resume"}</button></div>`;
+  }
+  function recurringView() {
+    const list = (S.data.recurring || []).filter((t) => !S.prop || t.property === S.prop);
+    const income = list.filter((t) => t.kind === "income"), expense = list.filter((t) => t.kind !== "income");
+    const sorted = (a) => a.slice().sort((x, y) => (x.vendor || x.category).localeCompare(y.vendor || y.category));
+    return `${back()}${dueBannerHTML(true)}${dueListHTML(dueItems().filter((i) => !S.prop || i.property === S.prop))}
+      <p class="muted">Rent, HOA, mortgage, insurance and other entries that repeat. When one comes due you choose to post it, so nothing is added without you.</p>
+      <button class="btn" data-action="new-recurring">+ Add recurring entry</button>
+      ${list.length ? `${expense.length ? `<div class="group">Expenses (${expense.length})</div><div class="list">${sorted(expense).map(recurringRowHTML).join("")}</div>` : ""}
+        ${income.length ? `<div class="group">Income (${income.length})</div><div class="list">${sorted(income).map(recurringRowHTML).join("")}</div>` : ""}`
+        : `<p class="center muted">No recurring entries yet. Add one here, or turn on “Make recurring” when you save an expense or income.</p>`}`;
+  }
+  function recurringForm(rec) {
+    const isNew = !rec;
+    const r = rec || { kind: "expense", property: defaultProp(), category: "Other", frequency: "monthly", start_date: today(), active: true };
+    openSheet({
+      title: isNew ? "New recurring entry" : "Edit recurring entry",
+      body: () => `
+        <label class="f">Type<select id="rc-kind" ${isNew ? "" : "disabled"}><option value="expense"${r.kind !== "income" ? " selected" : ""}>Expense</option><option value="income"${r.kind === "income" ? " selected" : ""}>Income</option></select></label>
+        <label class="f">Amount<input id="rc-amount" class="amount-input" inputmode="decimal" placeholder="$0.00" value="${r.amount ? Number(r.amount).toFixed(2) : ""}"></label>
+        <label class="f"><span id="rc-vendor-label">${r.kind === "income" ? "Payer / description" : "Vendor"}</span><input id="rc-vendor" list="vendor-list" autocomplete="off" value="${esc(r.vendor || "")}" placeholder="${r.kind === "income" ? "e.g. J. Rivera" : "e.g. State Farm, HOA"}"></label>
+        <datalist id="vendor-list">${vendors().map((v) => `<option value="${esc(v)}">`).join("")}</datalist>
+        <label class="f"><span id="rc-cat-label">${r.kind === "income" ? "Income type" : "Category"}</span><select id="rc-category">${options(r.kind === "income" ? RL.INCOME_TYPES : RL.EXPENSE_CATEGORIES, r.category)}</select></label>
+        <label class="f">Property<select id="rc-property">${propOptions(r.property)}</select></label>
+        <label class="f">Notes<input id="rc-notes" value="${esc(r.notes || "")}"></label>
+        <label class="f">Repeats<select id="rc-frequency">${RL.RECURRING_FREQUENCIES.map((f) => `<option value="${f}"${r.frequency === f ? " selected" : ""}>${RL.FREQUENCY_LABEL[f]}</option>`).join("")}</select></label>
+        <div class="row" style="align-items:flex-end">
+          <label class="f" style="flex:1">Day of month<input id="rc-day" type="number" min="1" max="31" inputmode="numeric" value="${esc(r.day_of_month || "")}" placeholder="${(r.start_date || today()).slice(8, 10)}"></label>
+          <label class="f" style="flex:2">Starts<input id="rc-start" type="date" value="${esc(r.start_date)}"></label></div>
+        <label class="f">Ends (optional)<input id="rc-end" type="date" value="${esc(r.end_date || "")}"></label>
+        <label class="check"><input type="checkbox" id="rc-active"${r.active !== false ? " checked" : ""}> Active (uncheck to pause)</label>
+        <p class="muted">Day 29–31 uses the last day of shorter months. Any date from the start up to today that isn't in your ledger yet will show as due.</p>
+        <button class="btn" data-save data-action="save-recurring" data-id="${esc(r.id || "")}">${isNew ? "Save" : "Save changes"}</button>
+        ${isNew ? "" : `<button class="btn danger" data-action="delete-recurring" data-id="${esc(r.id)}">Delete</button>`}`,
+      after: () => {
+        const k = $("rc-kind");
+        k.addEventListener("change", () => {
+          const inc = k.value === "income";
+          $("rc-vendor-label").textContent = inc ? "Payer / description" : "Vendor";
+          $("rc-cat-label").textContent = inc ? "Income type" : "Category";
+          $("rc-category").innerHTML = options(inc ? RL.INCOME_TYPES : RL.EXPENSE_CATEGORIES, inc ? "Rent" : "Other");
+        });
+        if (isNew) setTimeout(() => { const a = $("rc-amount"); if (a && !a.value) a.focus(); }, 50);
+      },
+    });
+  }
+  async function saveRecurring(id) {
+    const old = id ? (S.data.recurring || []).find((t) => t.id === id) : null;
+    let t;
+    try {
+      t = RL.cleanRecurring({ ...(old || {}), id: id || RL.newId(), kind: $("rc-kind").value, amount: val("rc-amount").replace(/[$,\s]/g, ""),
+        vendor: val("rc-vendor"), category: val("rc-category"), property: val("rc-property"), notes: val("rc-notes"),
+        frequency: val("rc-frequency"), day_of_month: val("rc-day"), start_date: val("rc-start"), end_date: val("rc-end"), active: $("rc-active").checked });
+    } catch (e) { alert(e.message); return; }
+    const data = clone();
+    data.recurring = old ? data.recurring.map((x) => (x.id === id ? t : x)) : [...(data.recurring || []), t];
+    if (await commit(data, [], "Recurring entry saved")) { closeSheet(); render(); }
+  }
+  async function deleteRecurring(id) {
+    if (!confirm("Delete this recurring entry? Entries it already posted stay in your ledger.")) return;
+    const data = clone();
+    data.recurring = (data.recurring || []).filter((t) => t.id !== id);
+    if (await commit(data, [], "Recurring entry deleted")) { closeSheet(); render(); }
+  }
+  async function toggleRecurring(id) {
+    const data = clone();
+    data.recurring = (data.recurring || []).map((t) => (t.id === id ? { ...t, active: !t.active } : t));
+    const t = data.recurring.find((x) => x.id === id);
+    await commit(data, [], t && t.active ? "Resumed" : "Paused") && render();
+  }
+  async function postDue(keys) {
+    const r = RL.postRecurring(clone(), today(), keys);
+    if (!r.posted.length) { toast("Nothing is due."); render(); return; }
+    const total = r.posted.reduce((s, i) => s + (i.kind === "income" ? i.amount : -i.amount), 0);
+    if (await commit(r.data, [], `Posted ${r.posted.length} recurring ${r.posted.length === 1 ? "entry" : "entries"}${total ? ` (net ${signedMoney(total)})` : ""}`)) render();
+  }
+  async function skipDue(key) {
+    const r = RL.skipRecurring(clone(), today(), [key]);
+    if (!r.skipped.length) { render(); return; }
+    if (await commit(r.data, [], "Skipped")) render();
+  }
+  // "Make recurring" on the add/edit form
+  function makeRecurringHTML(r) {
+    const d = (r.date || today());
+    return `<label class="check"><input type="checkbox" id="tx-recur" data-testid="make-recurring"> Make recurring</label>
+      <div id="recur-opts" class="recur-opts" style="display:none">
+        <label class="f">Repeats<select id="tx-rfreq">${RL.RECURRING_FREQUENCIES.map((f) => `<option value="${f}">${RL.FREQUENCY_LABEL[f]}</option>`).join("")}</select></label>
+        <div class="row"><label class="f" style="flex:1">Day of month<input id="tx-rday" type="number" min="1" max="31" inputmode="numeric" value="${Number(d.slice(8, 10)) || ""}"></label>
+          <label class="f" style="flex:2">Ends (optional)<input id="tx-rend" type="date"></label></div>
+        <p class="muted">This entry counts as the first one. The next shows up as due on its date.</p></div>`;
+  }
+  function wireMakeRecurring() {
+    const cb = $("tx-recur"); if (!cb) return;
+    const day = $("tx-rday"), date = $("tx-date");
+    let dayTouched = false;
+    cb.addEventListener("change", () => { $("recur-opts").style.display = cb.checked ? "" : "none"; });
+    day.addEventListener("input", () => { dayTouched = true; });
+    date.addEventListener("change", () => { if (!dayTouched && date.value) day.value = Number(date.value.slice(8, 10)); });
+  }
+  function recurringOptionsFromForm(kind, rec) {
+    if (!$("tx-recur") || !$("tx-recur").checked) return { ok: true, template: null };
+    const day = Math.trunc(Number(val("tx-rday")));
+    if (!(day >= 1 && day <= 31)) return { ok: false, error: "Day of month must be between 1 and 31." };
+    const end = val("tx-rend");
+    if (end && end < rec.date) return { ok: false, error: "The end date is before this entry's date." };
+    try { return { ok: true, template: RL.recurringFromTransaction(kind, rec, { frequency: val("tx-rfreq"), day_of_month: day, end_date: end }) }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  }
+
   function rentView() {
     const roll = RL.rentRoll(S.data, S.year).filter((r) => !S.prop || r.lease.property === S.prop);
     let expected = 0, paid = 0;
@@ -614,6 +761,7 @@
     return `<div class="list" style="margin-top:12px">
       ${itemTab("properties", "🏘️", "Properties", "Purchase details, depreciation and mortgage")}
       ${itemTab("mileage", "🚗", "Mileage &amp; home office", "Trips, IRS rates and the home-office deduction")}
+      ${itemTab("recurring", "🔁", `Recurring${dueItems().length ? ` <span class="badge">${dueItems().length}</span>` : ""}`, "Rent, HOA, mortgage, insurance and other repeats")}
       ${itemTab("deposits", "🔐", "Security deposits", "Held, refunded or kept")}
       ${itemTab("scan", "📷", "Scan receipts", "Photos or PDFs, reviewed before saving")}
       ${itemTab("checks", "✅", `Data checks${n ? ` <span class="badge">${n}</span>` : ""}`, "Duplicates and missing property")}
@@ -997,6 +1145,7 @@
           <label class="f" id="period-wrap">Rent for month<input id="tx-period" type="month" value="${esc(r.period || (r.date || today()).slice(0, 7))}"></label>`}
         <label class="f">Property<select id="tx-property">${propOptions(r.property)}</select></label>
         <label class="f">Notes<input id="tx-notes" value="${esc(r.notes || "")}"></label>
+        ${makeRecurringHTML(r)}
         ${kind === "expense" ? `<label class="f">Receipt</label>
           <div class="receipt-drop" id="receipt-drop">
           <div class="thumbs" id="thumbs">${thumbsHTML(r)}</div>
@@ -1021,6 +1170,7 @@
           v.addEventListener("change", suggest);
           c.addEventListener("change", () => { catTouched = true; $("cat-hint").textContent = ""; });
         }
+        wireMakeRecurring();
         const t = $("tx-type");
         if (t) { const sync = () => { $("period-wrap").style.display = t.value === "Rent" ? "" : "none"; }; t.addEventListener("change", sync); sync(); }
         if (isNew) setTimeout(() => { const a = $("tx-amount"); if (a && !a.value) a.focus(); }, 50);
@@ -1181,11 +1331,15 @@
       rec.type = val("tx-type");
       rec.period = rec.type === "Rent" ? val("tx-period") : "";
     }
+    const recur = recurringOptionsFromForm(kind, rec);
+    if (!recur.ok) { alert(recur.error); return; }
     const warnings = RL.checkEntry(S.data, kind, rec, id || "");
     if (warnings.length && !confirm(warnings.join("\n\n") + "\n\nSave anyway?")) return;
     if (kind === "expense") data.expenses = old ? data.expenses.map((r) => (r.id === id ? rec : r)) : [rec, ...data.expenses];
     else data.income = old ? data.income.map((r) => (r.id === id ? rec : r)) : [rec, ...data.income];
-    if (await commit(data, receipts, `${kind === "expense" ? "Expense" : "Income"} saved — ${fmt.format(amount)}`)) { closeSheet(); render(); }
+    if (recur.template) data.recurring = [...(data.recurring || []), recur.template];
+    const what = `${kind === "expense" ? "Expense" : "Income"} saved — ${fmt.format(amount)}`;
+    if (await commit(data, receipts, recur.template ? `${what}. It will repeat ${RL.FREQUENCY_LABEL[recur.template.frequency].toLowerCase()}.` : what)) { closeSheet(); render(); }
   }
   async function deleteRow(listKey, id, what) {
     if (!confirm(`Delete this ${what}?`)) return;
@@ -1608,7 +1762,7 @@
   /* ---------------------------------------------------------------- main render */
   const TABS = [["home", "🏠", "Home"], ["activity", "🧾", "Activity"], ["add", "+", "Add"], ["rent", "🗓️", "Rent"], ["more", "☰", "More"]];
   const TITLES = { home: "Rental Ledger", activity: "Activity", rent: "Rent roll", properties: "Properties",
-    deposits: "Deposits", mileage: "Mileage & office", scan: "Scan receipts", checks: "Data checks",
+    deposits: "Deposits", recurring: "Recurring", mileage: "Mileage & office", scan: "Scan receipts", checks: "Data checks",
     export: "Export & tax", settings: "Settings", more: "More" };
   function phoneTabOn(k) {
     if (k === "more") return S.tab === "more" || MORE_TABS.has(S.tab);
@@ -1620,7 +1774,7 @@
       return `<nav class="tabs">${`<div class="brand">Rental Ledger</div>`}${DESKTOP_NAV.map(([k, ic, l]) => {
         if (k.startsWith("---")) return `<div class="nav-section">${l}</div>`;
         const on = (k === "add" ? false : S.tab === k);
-        const badge = k === "checks" && S.data && checksCount() ? `<span class="badge">${checksCount()}</span>` : "";
+        const badge = k === "checks" && S.data && checksCount() ? `<span class="badge">${checksCount()}</span>` : (k === "recurring" && S.data && dueItems().length ? `<span class="badge">${dueItems().length}</span>` : "");
         return `<button class="${k === "add" ? "add" : ""}${on ? " on" : ""}" data-action="tab" data-tab="${k}"><span class="ic">${ic}</span>${l}${badge}</button>`;
       }).join("")}</nav>`;
     }
@@ -1637,6 +1791,7 @@
     if (S.tab === "rent") return rentView();
     if (S.tab === "properties") return propertiesView();
     if (S.tab === "deposits") return depositsView();
+    if (S.tab === "recurring") return recurringView();
     if (S.tab === "mileage") return mileageView();
     if (S.tab === "scan") return scanView();
     if (S.tab === "checks") return checksView();
@@ -1735,6 +1890,14 @@
     else if (a === "ocr") runOCR();
     else if (a === "rent-cell") rentCell(el.dataset.lease, el.dataset.month);
     else if (a === "save-payment") savePayment(el.dataset.lease, el.dataset.month);
+    else if (a === "new-recurring") recurringForm(null);
+    else if (a === "edit-recurring") recurringForm(S.data.recurring.find((t) => t.id === el.dataset.id));
+    else if (a === "save-recurring") saveRecurring(el.dataset.id);
+    else if (a === "delete-recurring") deleteRecurring(el.dataset.id);
+    else if (a === "toggle-recurring") toggleRecurring(el.dataset.id);
+    else if (a === "post-due") postDue(null);
+    else if (a === "post-one") postDue([el.dataset.key]);
+    else if (a === "skip-one") skipDue(el.dataset.key);
     else if (a === "new-lease") leaseForm(null);
     else if (a === "edit-lease") leaseForm(S.data.leases.find((l) => l.id === el.dataset.id));
     else if (a === "new-trip") tripForm(null);

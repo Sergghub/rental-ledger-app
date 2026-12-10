@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="rl-version" content="2.0.11">
+<meta name="rl-version" content="2.0.12">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://api.github.com https://cdn.jsdelivr.net data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'self' blob:; object-src 'self' blob:">
 <meta name="referrer" content="no-referrer">
@@ -216,6 +216,23 @@
   .vh { position: absolute; width: 1px; height: 1px; opacity: 0; overflow: hidden; }
   .check { display: flex; gap: 10px; align-items: center; margin-top: 12px; font-size: .95rem; }
   .check input { width: 22px; height: 22px; }
+  /* recurring (2.0.12) */
+  .rec-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; justify-content: space-between; background: rgba(30,122,78,.12); }
+  .rec-banner-text { flex: 1 1 200px; min-width: 0; }
+  .rec-banner-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .rec-item { flex-wrap: wrap; }
+  .rec-item .main { flex: 1 1 140px; }
+  .rec-actions { display: flex; gap: 6px; }
+  .rec-main { flex: 1 1 160px; min-width: 0; background: none; border: 0; padding: 0; margin: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; }
+  .rec-main .t { font-weight: 650; }
+  .rec-main .s { font-size: .8rem; color: var(--ink-soft); white-space: normal; }
+  .rec-item.paused .t { color: var(--ink-soft); }
+  .pill-mini { font-size: .66rem; font-weight: 700; background: var(--chip); color: var(--ink-soft); border-radius: 99px; padding: 1px 7px; vertical-align: 1px; }
+  @media (max-width: 520px) {
+    .rec-item .rec-actions { flex-basis: 100%; justify-content: flex-end; }
+    .rec-item .s { white-space: normal; }
+  }
+  .recur-opts { border-left: 3px solid var(--line); padding-left: 12px; margin-top: 4px; }
   .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 99px; animation: spin .8s linear infinite; vertical-align: -2px; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .center { text-align: center; padding: 40px 10px; }
@@ -287,7 +304,7 @@
 <div id="sheet-root"></div>
 <div id="receipt-viewer-root"></div>
 <div id="toast-root"></div>
-<script src="core.js?v=2.0.11"></script>
-<script src="app.js?v=2.0.11"></script>
+<script src="core.js?v=2.0.12"></script>
+<script src="app.js?v=2.0.12"></script>
 </body>
 </html>

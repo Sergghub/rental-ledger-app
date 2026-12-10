@@ -28,8 +28,9 @@
   const LEASES = "leases.csv";
   const MILEAGE = "mileage.csv";
   const TAX_SETTINGS = "tax_settings.json";
+  const RECURRING = "recurring.json";
   // Same order as the desktop: the log goes last.
-  const SYNCED_FILES = [PROPS, TAX_SETTINGS, LEASES, DEPOSITS, MILEAGE, RULES, LOG];
+  const SYNCED_FILES = [PROPS, TAX_SETTINGS, LEASES, DEPOSITS, MILEAGE, RECURRING, RULES, LOG];
 
   const DEPOSIT_STATUSES = ["held", "refunded", "partially kept", "kept"];
   const DEPOSIT_COLS = [
@@ -568,6 +569,173 @@
   }
   const taxSettingsText = (ts) => pyDumps(cleanTaxSettings(ts), true) + "\n";
 
+  /* ---------------------------------------------------------------- recurring.json (2.0.12) */
+  const RECURRING_FREQUENCIES = ["monthly", "quarterly", "annual"];
+  const FREQUENCY_STEP = { monthly: 1, quarterly: 3, annual: 12 };
+  const FREQUENCY_LABEL = { monthly: "Monthly", quarterly: "Quarterly", annual: "Annual" };
+  const pad2 = (n) => String(n).padStart(2, "0");
+  // Last day of a month (month is 1-12). Leap years count: Feb 2028 has 29 days.
+  const daysInMonth = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+  // "Day 31" in a 30-day month (or day 29-31 in February) lands on the month's last day.
+  const clampedDate = (y, m, day) => `${String(y).padStart(4, "0")}-${pad2(m)}-${pad2(Math.min(Math.max(1, day), daysInMonth(y, m)))}`;
+
+  function cleanRecurring(t) {
+    t = t || {};
+    const kind = t.kind === "income" ? "income" : (t.kind === "expense" || t.kind == null || t.kind === "" ? "expense" : null);
+    if (!kind) throw new LedgerError("A recurring entry must be an expense or income.");
+    const amount = money(t.amount, "The recurring amount");
+    if (!(amount > 0)) throw new LedgerError("The recurring amount must be above zero.");
+    const frequency = strip(t.frequency || "monthly").toLowerCase();
+    if (!RECURRING_FREQUENCIES.includes(frequency)) throw new LedgerError("Frequency must be monthly, quarterly or annual.");
+    const start = normalizeDate(t.start_date);
+    if (!start) throw new LedgerError("A recurring entry needs a start date.");
+    let day = t.day_of_month === "" || t.day_of_month == null ? Number(start.slice(8, 10)) : Math.trunc(Number(t.day_of_month));
+    if (!isFinite(day) || !(day >= 1 && day <= 31)) throw new LedgerError("The day of the month must be between 1 and 31.");
+    const end = normalizeDate(t.end_date);
+    if (end && end < start) throw new LedgerError("The end date is before the start date.");
+    const cats = kind === "income" ? INCOME_TYPES : EXPENSE_CATEGORIES;
+    const skipped = [...new Set((Array.isArray(t.skipped_dates) ? t.skipped_dates : []).map(normalizeDate).filter(Boolean))].sort();
+    const inactive = t.active === false || t.active === "false" || t.active === 0;
+    return { id: String(t.id || newId()), kind, property: strip(t.property), category: cats.includes(t.category) ? t.category : "Other",
+      vendor: strip(t.vendor), amount, notes: strip(t.notes), frequency, day_of_month: day, start_date: start, end_date: end || "",
+      active: !inactive, last_posted_date: normalizeDate(t.last_posted_date) || "", skipped_dates: skipped };
+  }
+  function recurringFromText(text) {
+    if (!strip(text)) return [];
+    let d;
+    try { d = JSON.parse(text); } catch (e) { throw new LedgerError(`${RECURRING} is not valid JSON.`); }
+    const list = Array.isArray(d) ? d : (d && typeof d === "object" && Array.isArray(d.recurring) ? d.recurring : []);
+    const out = [], seen = new Set();
+    for (const raw of list) {      // a hand-edited bad row is skipped rather than blocking the whole ledger
+      let t;
+      try { t = cleanRecurring(raw); } catch (e) { continue; }
+      if (seen.has(t.id)) continue;
+      seen.add(t.id); out.push(t);
+    }
+    return out;
+  }
+  function recurringText(list) {
+    const rows = (list || []).map(cleanRecurring);
+    return pyDumps({ version: 1, recurring: rows }, true).replace(/("(?:version|day_of_month)": \d+)\.0\b/g, "$1") + "\n";
+  }
+
+  // Every due date of one template up to and including upToIso (ignores pause/posted/skipped state).
+  function recurringDates(t, upToIso, limit) {
+    const step = FREQUENCY_STEP[t.frequency] || 1;
+    const sy = Number(t.start_date.slice(0, 4)), sm = Number(t.start_date.slice(5, 7));
+    const day = Number(t.day_of_month || t.start_date.slice(8, 10));
+    const out = [];
+    for (let k = 0; k < 1500; k++) {
+      const idx = (sm - 1) + k * step;
+      const d = clampedDate(sy + Math.floor(idx / 12), (idx % 12) + 1, day);
+      if (d > upToIso || (t.end_date && d > t.end_date)) break;
+      if (d < t.start_date) continue;
+      out.push(d);
+      if (limit && out.length >= limit) break;
+    }
+    return out;
+  }
+  const recurringTxId = (t, date) => `rc-${t.id}-${date.replace(/-/g, "")}`;
+  const recurringMatchKey = (kind, date, property, category, amount) =>
+    [kind, date, strip(property), category, Math.round(Number(amount) * 100)].join("|");
+  // What is already in the ledger, for the no-double-posting checks.
+  function recurringIndex(data) {
+    const ids = new Set(), keys = new Set();
+    (data.expenses || []).forEach((r) => { ids.add(r.id); keys.add(recurringMatchKey("expense", r.date, r.property, r.category, r.amount)); });
+    (data.income || []).forEach((r) => { ids.add(r.id); keys.add(recurringMatchKey("income", r.date, r.property, r.type, r.amount)); });
+    return { ids, keys };
+  }
+  // Is this due date already handled? Posted before, skipped, or a matching transaction exists.
+  function recurringCovered(t, date, index) {
+    if (t.last_posted_date && date <= t.last_posted_date) return true;
+    if ((t.skipped_dates || []).includes(date)) return true;
+    if (index.ids.has(recurringTxId(t, date))) return true;
+    return index.keys.has(recurringMatchKey(t.kind, date, t.property, t.category, t.amount));
+  }
+  // The next date this template needs attention: first one not yet posted, skipped or matched.
+  // It can be in the past (due now). "" when the template has ended.
+  function nextDueDate(t, data, afterIso) {
+    const index = recurringIndex(data || {});
+    const far = "9999-12-31";
+    for (const d of recurringDates(t, far, 1500)) {
+      if (afterIso && d <= afterIso) continue;
+      if (!recurringCovered(t, d, index)) return d;
+    }
+    return "";
+  }
+  // Due entries (on or before today) for active templates, oldest first.
+  function dueRecurring(data, todayIso, onlyTemplateId) {
+    const index = recurringIndex(data);
+    const out = [];
+    for (const t of data.recurring || []) {
+      if (!t.active || (onlyTemplateId && t.id !== onlyTemplateId)) continue;
+      for (const d of recurringDates(t, todayIso)) {
+        if (recurringCovered(t, d, index)) continue;
+        out.push({ key: `${t.id}:${d}`, templateId: t.id, date: d, kind: t.kind, property: t.property, category: t.category,
+          vendor: t.vendor, amount: t.amount, notes: t.notes, txId: recurringTxId(t, d) });
+      }
+    }
+    return out.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.key < b.key ? -1 : 1));
+  }
+  const dueTotals = (items) => ({ count: items.length,
+    expenses: r2(items.filter((i) => i.kind === "expense").reduce((s, i) => s + i.amount, 0)),
+    income: r2(items.filter((i) => i.kind === "income").reduce((s, i) => s + i.amount, 0)) });
+  function transactionFromDue(item) {
+    if (item.kind === "income") {
+      return { id: item.txId, date: item.date, amount: item.amount, property: item.property,
+        notes: [item.vendor, item.notes].filter(Boolean).join(" — "), type: item.category, period: item.category === "Rent" ? item.date.slice(0, 7) : "" };
+    }
+    return { id: item.txId, date: item.date, amount: item.amount, property: item.property, notes: item.notes, vendor: item.vendor,
+      category: item.category, source: "recurring", attachments: [] };
+  }
+  // Post due entries (all, or just the keys given). Returns a new ledger and the entries posted. Never double-posts.
+  function postRecurring(data, todayIso, keys) {
+    const want = keys ? new Set(keys) : null;
+    const items = dueRecurring(data, todayIso).filter((i) => !want || want.has(i.key));
+    const next = { ...data, expenses: [...(data.expenses || [])], income: [...(data.income || [])] };
+    const postedBy = {};
+    for (const it of items) {
+      (it.kind === "income" ? next.income : next.expenses).unshift(transactionFromDue(it));
+      (postedBy[it.templateId] = postedBy[it.templateId] || []).push(it.date);
+    }
+    const index = recurringIndex(next);
+    next.recurring = (data.recurring || []).map((t) => {
+      const dates = postedBy[t.id];
+      if (!dates) return t;
+      // last_posted_date only moves past dates that have nothing older still waiting
+      let firstOpen = "";
+      for (const d of recurringDates(t, "9999-12-31", 1500)) { if (!recurringCovered(t, d, index)) { firstOpen = d; break; } }
+      let last = t.last_posted_date || "";
+      // the latest handled date before the first one still waiting (includes entries that were already in the ledger)
+      for (const d of recurringDates(t, todayIso)) {
+        if (firstOpen && d >= firstOpen) break;
+        if (d > last && (dates.includes(d) || index.ids.has(recurringTxId(t, d)))) last = d;
+      }
+      return { ...t, last_posted_date: last };
+    });
+    return { data: next, posted: items };
+  }
+  function skipRecurring(data, todayIso, keys) {
+    const want = new Set(keys);
+    const items = dueRecurring(data, todayIso).filter((i) => want.has(i.key));
+    const by = {};
+    items.forEach((i) => { (by[i.templateId] = by[i.templateId] || []).push(i.date); });
+    return { data: { ...data, recurring: (data.recurring || []).map((t) => (by[t.id]
+      ? { ...t, skipped_dates: [...new Set([...(t.skipped_dates || []), ...by[t.id]])].sort() } : t)) }, skipped: items };
+  }
+  // "Make recurring" on a transaction form: a template that starts with this entry already counted.
+  function recurringFromTransaction(kind, rec, opts) {
+    opts = opts || {};
+    const date = normalizeDate(rec.date);
+    const day = opts.day_of_month ? Math.trunc(Number(opts.day_of_month)) : Number(date.slice(8, 10));
+    const t = cleanRecurring({ id: opts.id, kind, property: rec.property, vendor: kind === "expense" ? rec.vendor : "",
+      category: kind === "expense" ? rec.category : rec.type, amount: rec.amount, notes: kind === "expense" ? rec.notes : rec.notes,
+      frequency: opts.frequency || "monthly", day_of_month: day, start_date: date, end_date: opts.end_date || "", active: true });
+    const thisPeriod = clampedDate(Number(date.slice(0, 4)), Number(date.slice(5, 7)), t.day_of_month);
+    t.last_posted_date = thisPeriod > date ? thisPeriod : date;
+    return t;
+  }
+
   /* ---------------------------------------------------------------- vendor_rules.json */
   function normVendor(name) {
     let s = String(name || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -652,7 +820,7 @@
     return { expenses, income, properties: props.properties, taxRatePercent: props.taxRatePercent,
       deposits: parseTable(t(DEPOSITS), DEPOSIT_COLS, DEPOSITS), leases: parseTable(t(LEASES), LEASE_COLS, LEASES),
       trips: parseTable(t(MILEAGE), MILEAGE_COLS, MILEAGE), taxSettings: taxSettingsFromText(t(TAX_SETTINGS)),
-      rules: rulesFromText(t(RULES)) };
+      recurring: recurringFromText(t(RECURRING)), rules: rulesFromText(t(RULES)) };
   }
   function validateFile(name, text) {
     if (name === LOG) recordsFromCsvText(text);
@@ -662,6 +830,7 @@
     else if (name === LEASES) parseTable(text, LEASE_COLS, name);
     else if (name === MILEAGE) parseTable(text, MILEAGE_COLS, name);
     else if (name === TAX_SETTINGS) taxSettingsFromText(text);
+    else if (name === RECURRING) recurringFromText(text);
   }
   function unique(rows, what) {
     const seen = new Set();
@@ -698,7 +867,8 @@
       deposits: unique((data.deposits || []).map(cleanDeposit), "deposits"),
       leases: unique((data.leases || []).map(cleanLease), "leases"),
       trips: unique((data.trips || []).map(cleanTrip), "trips"),
-      taxSettings: cleanTaxSettings(data.taxSettings || defaultTaxSettings()) };
+      taxSettings: cleanTaxSettings(data.taxSettings || defaultTaxSettings()),
+      recurring: unique((data.recurring || []).map(cleanRecurring), "recurring entries") };
   }
   function textsFor(clean) {
     return {
@@ -708,6 +878,7 @@
       [LEASES]: tableText(clean.leases, LEASE_COLS, "start"),
       [MILEAGE]: tableText(clean.trips, MILEAGE_COLS, "date"),
       [TAX_SETTINGS]: taxSettingsText(clean.taxSettings),
+      [RECURRING]: recurringText(clean.recurring),
     };
   }
   // Learn vendor -> category choices exactly like the desktop's _commit.
@@ -1120,6 +1291,7 @@
     if (removed.length === 1 && !added.length && !changed.length) return `Delete ${removed[0]} (${host})`;
     if (changed.length === 1 && !added.length && !removed.length) return `Edit ${changed[0]} (${host})`;
     if (added.length || removed.length || changed.length) return `Update ledger: ${added.length} added, ${changed.length} edited, ${removed.length} removed (${host})`;
+    if (JSON.stringify(oldData.recurring || []) !== JSON.stringify(newData.recurring || [])) return `Update recurring entries (${host})`;
     return `Update ledger files (${host})`;
   }
   function receiptPathFor(date, name, id, ext) {
@@ -1584,7 +1756,7 @@
   function backupEntries(texts, receipts) {
     const entries = [];
     for (const n of SYNCED_FILES) {
-      if (texts[n] == null) continue;
+      if (texts[n] == null || (n === RECURRING && !String(texts[n]).trim())) continue;
       entries.push({ name: n, bytes: new TextEncoder().encode(texts[n]) });
     }
     for (const r of receipts || []) if (r && r.path && r.bytes) entries.push({ name: r.path, bytes: r.bytes });
@@ -1967,11 +2139,14 @@
     async save(newData, newReceipts) {
       if (!this.data) throw new SyncError("The ledger isn't loaded yet.");
       const oldData = parseAll(this.texts);   // fresh copy: the caller may have changed this.data in place
+      if (newData.recurring === undefined) newData = { ...newData, recurring: oldData.recurring };   // older callers keep the schedule
       const clean = prepare(newData);
       const texts = textsFor(clean);
+      // recurring.json is only created once there is something in it (older repos stay untouched)
+      if (!clean.recurring.length && !this.shas[RECURRING]) delete texts[RECURRING];
       let rules = learnFromSave(oldData.rules, oldData, clean);
       texts[RULES] = rulesText(rules);
-      const changed = SYNCED_FILES.filter((n) => normText(texts[n]) !== normText(this.texts[n]) || !this.shas[n]);
+      const changed = SYNCED_FILES.filter((n) => n in texts && (normText(texts[n]) !== normText(this.texts[n]) || !this.shas[n]));
       const message = describe(oldData, clean, this.cfg.device);
       // 1. pre-flight: is every file we will write still the version we loaded?
       const remote = {};
@@ -2078,7 +2253,9 @@
   }
 
   const api = {
-    EXPENSE_CATEGORIES, INCOME_TYPES, HEADERS, SYNCED_FILES, LOG, PROPS, RULES, DEPOSITS, LEASES, MILEAGE, TAX_SETTINGS,
+    EXPENSE_CATEGORIES, INCOME_TYPES, HEADERS, SYNCED_FILES, LOG, PROPS, RULES, DEPOSITS, LEASES, MILEAGE, TAX_SETTINGS, RECURRING,
+    RECURRING_FREQUENCIES, FREQUENCY_LABEL, daysInMonth, clampedDate, cleanRecurring, recurringFromText, recurringText, recurringDates,
+    recurringTxId, nextDueDate, dueRecurring, dueTotals, postRecurring, skipRecurring, recurringFromTransaction,
     DEPOSIT_STATUSES, DEPOSIT_COLS, LEASE_COLS, MILEAGE_COLS, DEFAULT_MILEAGE_RATES, DEPOSIT_KEPT_LABEL, MILEAGE_LABEL,
     HOME_OFFICE_LABEL, LATE_GRACE_DAYS, HOME_OFFICE_ACTUAL_KEYS,
     LedgerError, SyncError, MSG, newId, r2, parseAmount, normalizeDate, normalizePeriod, localISODate, localTimestamp,
