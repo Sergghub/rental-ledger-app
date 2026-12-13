@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="rl-version" content="2.0.14">
+<meta name="rl-version" content="2.0.15">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://api.github.com https://cdn.jsdelivr.net data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'self' blob:; object-src 'self' blob:">
 <meta name="referrer" content="no-referrer">
@@ -232,6 +232,25 @@
     .rec-item .rec-actions { flex-basis: 100%; justify-content: flex-end; }
     .rec-item .s { white-space: normal; }
   }
+  /* gas / electric split (2.0.15) */
+  .ut-split { grid-column: 1 / -1; border-top: 1px dashed var(--line); margin-top: 4px; padding-top: 8px; }
+  .ut-splitbill > .ut-chk { grid-column: 1 / 2; }
+  .ut-split-title { font-weight: 650; font-size: .9rem; }
+  .ut-split-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .ut-split-fields label.f { margin-top: 6px; }
+  .ut-split-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+  .ut-split-actions .btn { width: auto; }
+  .ut-parts { grid-column: 1 / -1; display: flex; flex-direction: column; gap: 4px; padding-left: 30px; }
+  .ut-part { justify-content: space-between; }
+  .ut-part .amt { margin-left: auto; }
+  .ut-part.off { opacity: .6; }
+  .ut-ok { color: #17613c; font-size: .85rem; }
+  .ut-bad { color: var(--red); font-size: .85rem; }
+  .ut-groups { margin: 10px 0 4px; border: 1px solid var(--line); border-radius: 12px; padding: 4px 12px; }
+  .ut-group .r { display: flex; justify-content: space-between; gap: 10px; padding: 4px 0; }
+  .ut-group .r.hd { font-weight: 750; border-bottom: 1px solid var(--line); }
+  .ut-group .r.ln { padding-left: 14px; font-size: .88rem; color: var(--ink-soft); }
+  .ut-dup { background: rgba(169,59,42,.12); }
   /* utility invoices (2.0.14) */
   .ut-bills { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
   .ut-bill { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--line); }
@@ -323,7 +342,7 @@
 <div id="sheet-root"></div>
 <div id="receipt-viewer-root"></div>
 <div id="toast-root"></div>
-<script src="core.js?v=2.0.14"></script>
-<script src="app.js?v=2.0.14"></script>
+<script src="core.js?v=2.0.15"></script>
+<script src="app.js?v=2.0.15"></script>
 </body>
 </html>

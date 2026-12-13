@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.14";
+  const APP_VERSION = "2.0.15";
   const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
@@ -1830,6 +1830,219 @@
 
   /* ---------------------------------------------------------------- utility invoices (2.0.14) */
   const UT_TYPE_OPTIONS = RL.UTILITY_BILL_TYPES;
+  /* ---- gas / electric split (2.0.15) ---- */
+  const utSplitOf = (u, b) => (u.splits && u.splits[b.id]) || null;
+  function utBills(u) {
+    const bills = RL.utilityBills(S.data, u.property, u.month, u.types);
+    for (const b of bills) {
+      if (!RL.isSplittable(b)) continue;
+      const d = utSplitOf(u, b);
+      if (d && d.applied && RL.checkSplit(b.amount, d.gas, d.electric).ok) {
+        b.split = { gas: Number(d.gas), electric: Number(d.electric), ...(d.cca ? { cca: true } : {}) };
+        b.defaultParts = { gas: b.category !== "Telecom" && RL.utilitySettings(S.data.properties.find((p) => p.name === u.property)).includedTypes.includes("gas"),
+          electric: b.category !== "Telecom" && RL.utilitySettings(S.data.properties.find((p) => p.name === u.property)).includedTypes.includes("electric") };
+      } else { delete b.split; delete b.defaultParts; }
+    }
+    return bills;
+  }
+  function utInitSplits(u) {
+    u.splits = {}; u.splitInfo = {};
+    for (const b of RL.utilityBills(S.data, u.property, u.month, u.types)) {
+      const saved = (S.data.utilitySplits || {})[b.id];
+      if (RL.isSplittable(b) && saved && RL.checkSplit(b.amount, saved.gas, saved.electric).ok) {
+        u.splits[b.id] = { gas: String(saved.gas), electric: String(saved.electric), cca: !!saved.cca, source: saved.source || "manual", applied: true };
+      }
+    }
+  }
+  const utSplitPayload = (u) => {
+    const out = {};
+    for (const [id, d] of Object.entries(u.splits || {})) out[id] = d.applied ? { gas: Number(d.gas), electric: Number(d.electric), ...(d.cca ? { cca: true } : {}), source: d.source || "manual" } : null;
+    return out;
+  };
+  // the keys a bill stands for in the included list
+  const utKeys = (b) => (b.split ? RL.SPLIT_PARTS.map((p) => RL.partKey(b.id, p)) : [b.id]);
+  function utDefaultKeysFor(b) { return b.split ? RL.SPLIT_PARTS.filter((p) => b.defaultParts[p]).map((p) => RL.partKey(b.id, p)) : (b.defaultInclude ? [b.id] : []); }
+  function utSyncIncluded(u, before, after) {
+    // keep the user's ticks when a bill gains or loses its split
+    for (const b of after) {
+      const a = before.find((x) => x.id === b.id);
+      if (!a || !!a.split === !!b.split) continue;
+      const wasOn = utKeys(a).some((k) => u.included.includes(k));
+      u.included = u.included.filter((k) => !utKeys(a).includes(k) && !utKeys(b).includes(k));
+      if (wasOn) u.included.push(...(b.split ? RL.SPLIT_PARTS.map((p) => RL.partKey(b.id, p)) : [b.id]));
+      else if (!a.split && b.split) { /* was unticked: stays unticked */ }
+    }
+  }
+  function utSplitPanelHTML(b, u) {
+    if (!RL.isSplittable(b)) return "";
+    const d = utSplitOf(u, b) || { gas: "", electric: "", applied: false };
+    const info = (u.splitInfo || {})[b.id];
+    const chk = RL.checkSplit(b.amount, d.gas, d.electric);
+    const hasPdf = (b.attachments || []).some((a) => /\.pdf$/i.test(a.path || a.name || ""));
+    const hasAny = (b.attachments || []).length > 0;
+    const status = d.applied && chk.ok ? `<span class="ut-ok" data-testid="ut-split-ok">Split saved with the invoice: Gas ${fmt.format(Number(d.gas))} · Electric ${fmt.format(Number(d.electric))}</span>`
+      : (d.gas !== "" || d.electric !== "") && !chk.ok ? `<span class="ut-bad" data-testid="ut-split-bad">${esc(chk.message)}</span>` : "";
+    let choice = "";
+    if (info && info.choice) {
+      const c = info.choice;
+      choice = `<div class="banner ut-choice" data-testid="ut-split-choice"><div>${esc(c.message)}</div><div class="rec-banner-actions" style="margin-top:6px">
+        <button type="button" class="btn small" data-action="ut-split-choice" data-id="${esc(b.id)}" data-use="bill">Use the bill's amounts (${fmt.format(c.sum)})</button>
+        <button type="button" class="btn small secondary" data-action="ut-split-choice" data-id="${esc(b.id)}" data-use="expense">Fit to this expense (${fmt.format(c.bill)})</button></div></div>`;
+    } else if (info && info.message) {
+      choice = `<p class="${info.warn ? "ut-bad" : "muted"}" data-testid="ut-split-msg" style="margin:6px 0 0">${esc(info.message)}</p>`;
+    }
+    return `<div class="ut-split" data-testid="ut-split">
+      <div class="ut-split-title">Split gas and electric <span class="muted">(bill ${fmt.format(b.amount)})</span></div>
+      <div class="ut-split-fields">
+        <label class="f">Gas ($)<input inputmode="decimal" data-ut-split="gas" data-id="${esc(b.id)}" value="${esc(d.gas)}" placeholder="0.00"></label>
+        <label class="f">Electric ($)<input inputmode="decimal" data-ut-split="electric" data-id="${esc(b.id)}" value="${esc(d.electric)}" placeholder="bill − gas"></label>
+      </div>
+      <div class="ut-split-actions">
+        ${hasAny ? `<button type="button" class="btn small secondary" data-action="ut-read-bill" data-id="${esc(b.id)}">${hasPdf ? "Read from attached bill" : "Read from attached receipt"}</button>` : ""}
+        ${d.applied ? `<button type="button" class="btn small secondary" data-action="ut-unsplit" data-id="${esc(b.id)}">Remove split</button>` : ""}
+      </div>
+      ${status ? `<div style="margin-top:4px">${status}</div>` : ""}
+      ${choice}
+      ${!d.applied && !(info && info.message) ? `<p class="muted" style="margin:6px 0 0">Enter the Gas amount from your bill's Summary of Current Charges; Electric is filled in as bill − gas.</p>` : ""}
+    </div>`;
+  }
+  function utPartRowsHTML(b, u) {
+    return `<div class="ut-parts" data-testid="ut-parts">${RL.SPLIT_PARTS.map((p) => { const k = RL.partKey(b.id, p), on = u.included.includes(k);
+      return `<label class="ut-chk ut-part${on ? "" : " off"}"><input type="checkbox" data-ut-bill="${esc(k)}"${on ? " checked" : ""} aria-label="Include ${p} of ${esc(b.vendor)}"><span class="ut-bill-main"><b>${p === "gas" ? "Gas" : "Electric"}</b></span><span class="amt">${fmt.format(b.split[p])}</span></label>`; }).join("")}</div>`;
+  }
+  function utGroupsHTML(lines, includedTypes) {
+    const groups = RL.utilityGroups({ items: lines });
+    if (!groups.length) return "";
+    return `<div class="ut-groups" data-testid="ut-groups">${groups.map((g) => `<div class="ut-group"><div class="r hd"><span>${esc(g.label)}</span><span>${fmt.format(g.subtotal)}</span></div>
+      ${g.lines.map((l) => `<div class="r ln"><span>${esc(l.detail)}</span><span>${fmt.format(l.amount)}</span></div>`).join("")}</div>`).join("")}</div>`;
+  }
+  function utDupHTML(u, lines) {
+    return RL.utilityDuplicateWarnings(S.data, u.property, u.month, lines).map((w) => `<p class="banner ut-dup" data-testid="ut-dup">${esc(w)}</p>`).join("");
+  }
+  // Typing in a split field: the other part is filled as bill − typed (auto-balance).
+  function utSplitInput(t) {
+    const u = S.util;
+    if (!u) return;
+    const id = t.dataset.id, part = t.dataset.utSplit;
+    const b = RL.utilityBills(S.data, u.property, u.month, u.types).find((x) => x.id === id);
+    if (!b) return;
+    const before = utBills(u);
+    const d = u.splits[id] || (u.splits[id] = { gas: "", electric: "", applied: false, source: "manual" });
+    const bal = RL.balanceSplit(b.amount, part, t.value);
+    d[part] = t.value;
+    const other = part === "gas" ? "electric" : "gas";
+    d[other] = t.value === "" ? "" : String(bal[other]);
+    d.source = "manual";
+    const chk = RL.checkSplit(b.amount, d.gas, d.electric);
+    d.applied = chk.ok;
+    utSyncIncluded(u, before, utBills(u));
+    const oe = document.querySelector(`[data-ut-split="${other}"][data-id="${CSS.escape(id)}"]`);
+    if (oe) oe.value = d[other];
+    utRefreshSplitArea(u, id);
+  }
+  // Re-render everything except the split inputs themselves, so typing keeps focus.
+  function utRefreshSplitArea(u, id) {
+    const y = window.scrollY;
+    const keep = document.activeElement;
+    const sel = keep && keep.dataset && keep.dataset.utSplit ? { id: keep.dataset.id, part: keep.dataset.utSplit, pos: keep.selectionStart } : null;
+    render();
+    if (sel) { const el = document.querySelector(`[data-ut-split="${sel.part}"][data-id="${CSS.escape(sel.id)}"]`); if (el) { el.focus(); try { el.setSelectionRange(sel.pos, sel.pos); } catch (e) { /* number inputs */ } } }
+    window.scrollTo(0, y);
+  }
+  function utApplySplit(u, id, gas, electric, extra) {
+    const before = utBills(u);
+    u.splits[id] = { gas: String(gas), electric: String(electric), applied: true, source: "receipt", ...(extra || {}) };
+    utSyncIncluded(u, before, utBills(u));
+  }
+  function utUnsplit(id) {
+    const u = S.util;
+    const before = utBills(u);
+    u.splits[id] = { gas: "", electric: "", applied: false };
+    if (u.splitInfo) delete u.splitInfo[id];
+    utSyncIncluded(u, before, utBills(u));
+    render();
+  }
+  function utChoice(id, use) {
+    const u = S.util;
+    const info = u.splitInfo[id];
+    if (!info || !info.choice) return;
+    const c = info.choice;
+    if (use === "bill") utApplySplit(u, id, c.gas, c.electric, { cca: c.cca });
+    else { const g = Math.min(c.gas, c.bill); utApplySplit(u, id, g, RL.balanceSplit(c.bill, "gas", g).electric, { cca: c.cca }); }   // keep Gas from the bill, Electric = expense − gas
+    // "use the bill's amounts" can leave a split that doesn't add up to the expense: then it stays unapplied and shows the mismatch
+    const b = RL.utilityBills(S.data, u.property, u.month, u.types).find((x) => x.id === id);
+    const d = u.splits[id];
+    d.applied = RL.checkSplit(b.amount, d.gas, d.electric).ok;
+    u.splitInfo[id] = { message: d.applied ? "Split filled in from the bill." : RL.checkSplit(b.amount, d.gas, d.electric).message + " Adjust the amounts so they add up to the expense.", warn: !d.applied };
+    render();
+  }
+  async function utPdfText(bytes) {
+    const pdfjs = await loadPdfjs();
+    const pdf = await pdfjs.getDocument({ data: asUint8(bytes).slice() }).promise;
+    let text = "";
+    for (let i = 1; i <= Math.min(pdf.numPages, 4); i++) {
+      const tc = await (await pdf.getPage(i)).getTextContent();
+      text += tc.items.map((it) => it.str).join(" ") + "\n";
+    }
+    return text;
+  }
+  async function utOcrCanvas(source) {
+    const T = await loadTesseract();
+    const worker = await T.createWorker("eng", 1);
+    try { return (await worker.recognize(source)).data.text; } finally { await worker.terminate(); }
+  }
+  // Read the attached bill: PDF text layer first, then OCR of the rendered page / photo.
+  async function utReadBillText(bytes) {
+    if (RL.looksLikePdf(bytes)) {
+      let text = "";
+      try { text = await utPdfText(bytes); } catch (e) { text = ""; }
+      if (RL.parseUtilitySummary(text).found || text.replace(/\s+/g, "").length >= 25) return { text, method: "pdf-text" };
+      try {
+        const pdfjs = await loadPdfjs();
+        const pdf = await pdfjs.getDocument({ data: asUint8(bytes).slice() }).promise;
+        const page = await pdf.getPage(1);
+        const vp = page.getViewport({ scale: 2 });
+        const c = document.createElement("canvas"); c.width = vp.width; c.height = vp.height;
+        await page.render({ canvasContext: c.getContext("2d"), viewport: vp }).promise;
+        return { text: await utOcrCanvas(c), method: "pdf-ocr" };
+      } catch (e) { return { text, method: "none" }; }
+    }
+    try {
+      const url = URL.createObjectURL(new Blob([bytes]));
+      try { return { text: await utOcrCanvas(url), method: "ocr" }; } finally { URL.revokeObjectURL(url); }
+    } catch (e) { return { text: "", method: "none" }; }
+  }
+  async function utReadBill(id) {
+    const u = S.util;
+    const b = RL.utilityBills(S.data, u.property, u.month, u.types).find((x) => x.id === id);
+    if (!b) return;
+    u.splitInfo = u.splitInfo || {};
+    const atts = (b.attachments || []).filter((a) => a.path);
+    if (!atts.length) { u.splitInfo[id] = { message: "No receipt is attached to this bill. Enter the Gas amount from your bill's Summary of Current Charges.", warn: true }; render(); return; }
+    u.splitInfo[id] = { message: "Reading the attached bill…" }; render();
+    let summary = null, lastErr = "";
+    for (const a of atts) {
+      try {
+        const bytes = await S.ledger.receiptBytes(a.path);
+        const r = await utReadBillText(bytes);
+        const sm = RL.parseUtilitySummary(r.text);
+        if (sm.found) { summary = sm; break; }
+      } catch (e) { lastErr = e.message || ""; }
+    }
+    if (S.util !== u) return;
+    if (!summary) {
+      u.splitInfo[id] = { message: `Couldn't find the Summary of Current Charges on the attached bill${lastErr ? ` (${lastErr})` : ""}. Enter the Gas amount from your bill's Summary of Current Charges.`, warn: true };
+      render(); return;
+    }
+    const res = RL.splitFromSummary(summary, b.amount);
+    if (res.status === "match") {
+      utApplySplit(u, id, res.gas, res.electric, { cca: res.cca });
+      u.splitInfo[id] = { message: res.message };
+    } else {
+      u.splitInfo[id] = { choice: res };
+    }
+    render();
+  }
   const utMonthStart = () => {
     let y = Number(today().slice(0, 4)), m = Number(today().slice(5, 7)) - 1;
     if (m < 1) { m = 12; y -= 1; }
@@ -1840,19 +2053,28 @@
     const st = RL.utilitySettings(prop);
     const bills = RL.utilityBills(S.data, property, month);
     const t = today();
-    return { property, month, types: {}, included: inv ? inv.items.map((i) => i.id) : RL.utilityDefaultIds(bills),
+    return { property, month, types: {}, included: inv ? utIncludedFromInvoice(inv) : null,
       tenant: inv ? inv.tenant : RL.utilityTenant(S.data, property, month), allowance: String(inv ? inv.allowance : st.allowance),
       invoiceDate: inv ? inv.invoice_date : t, dueDate: inv ? inv.due_date : RL.addDaysISO(t, RL.DEFAULT_INVOICE_DUE_DAYS), dueTouched: !!inv,
       notes: inv ? inv.notes : st.notes, landlord: inv && inv.landlord ? inv.landlord : ((S.data.taxSettings && S.data.taxSettings.landlord) || ""),
-      editingId: inv ? inv.id : "" };
+      editingId: inv ? inv.id : "", splits: null, splitInfo: {} };
+  }
+  function utIncludedFromInvoice(inv) {
+    return inv.items.map((i) => (i.part ? RL.partKey(i.id, i.part) : i.id));
+  }
+  function utReady(u) {
+    if (!u) return u;
+    if (!u.splits) utInitSplits(u);
+    if (!u.included) u.included = RL.utilityDefaultIds(utBills(u));
+    return u;
   }
   function utEnsure() {
     const names = props();
-    if (S.util && names.includes(S.util.property)) return S.util;
+    if (S.util && names.includes(S.util.property)) return utReady(S.util);
     const billing = (S.data.properties || []).find((p) => RL.utilitySettings(p).enabled);
     const property = (billing && billing.name) || defaultProp() || names[0] || "";
     S.util = property ? utNew(property, utMonthStart()) : null;
-    return S.util;
+    return utReady(S.util);
   }
   const utTypesText = (types) => { const l = RL.UTILITY_TYPES.filter((t) => types.includes(t)).map((t) => RL.UTILITY_TYPE_LABEL[t].toLowerCase()); return l.length ? l[0][0].toUpperCase() + l.join(", ").slice(1) : "No"; };
   function utilityBannerHTML(limit) {
@@ -1863,11 +2085,19 @@
   }
   function utStatusPill(s) { return `<span class="pill-mini ut-${s}">${esc(RL.UTILITY_STATUS_LABEL[s] || s)}</span>`; }
   function utBillRow(b, u) {
+    if (b.split) {
+      const anyOn = RL.SPLIT_PARTS.some((p) => u.included.includes(RL.partKey(b.id, p)));
+      return `<div class="ut-bill ut-splitbill${anyOn ? "" : " off"}" data-testid="ut-bill">
+      <div class="ut-chk"><span class="ut-bill-main"><b>${esc(b.vendor || "(no vendor)")}</b><span class="s">${esc(niceDate(b.date))} · ${esc(b.category)} · split into gas and electric</span></span></div>
+      <select class="ut-type" data-ut-type="${esc(b.id)}" aria-label="Type of ${esc(b.vendor)}">${UT_TYPE_OPTIONS.map((t) => `<option value="${t}"${b.type === t ? " selected" : ""}>${esc(RL.utilityTypeLabel(t))}</option>`).join("")}</select>
+      <span class="amt">${fmt.format(b.amount)}</span>
+      ${utPartRowsHTML(b, u)}${utSplitPanelHTML(b, u)}</div>`;
+    }
     const on = u.included.includes(b.id);
     return `<div class="ut-bill${on ? "" : " off"}" data-testid="ut-bill">
       <label class="ut-chk"><input type="checkbox" data-ut-bill="${esc(b.id)}"${on ? " checked" : ""} aria-label="Include ${esc(b.vendor)}"><span class="ut-bill-main"><b>${esc(b.vendor || "(no vendor)")}</b><span class="s">${esc(niceDate(b.date))} · ${esc(b.category)}</span></span></label>
       <select class="ut-type" data-ut-type="${esc(b.id)}" aria-label="Type of ${esc(b.vendor)}">${UT_TYPE_OPTIONS.map((t) => `<option value="${t}"${b.type === t ? " selected" : ""}>${esc(RL.utilityTypeLabel(t))}</option>`).join("")}</select>
-      <span class="amt">${fmt.format(b.amount)}</span></div>`;
+      <span class="amt">${fmt.format(b.amount)}</span>${utSplitPanelHTML(b, u)}</div>`;
   }
   function utilityInvoiceListHTML() {
     const list = (S.data.utilityInvoices || []).filter((i) => !S.prop || i.property === S.prop).slice().sort((a, b) => b.month.localeCompare(a.month) || b.number.localeCompare(a.number));
@@ -1880,8 +2110,9 @@
   function utilitiesView() {
     const u = utEnsure();
     if (!u) return `${back()}<div class="card muted">Add a property first (Properties), then come back to build a utility invoice.</div>`;
-    const bills = RL.utilityBills(S.data, u.property, u.month, u.types);
+    const bills = utBills(u);
     const totals = RL.utilityTotals(bills, u.included, u.allowance === "" ? 0 : u.allowance);
+    const lines = RL.utilityLines(bills, u.included);
     const prop = S.data.properties.find((p) => p.name === u.property);
     const st = RL.utilitySettings(prop);
     const existing = RL.liveInvoice(S.data, u.property, u.month);
@@ -1899,8 +2130,10 @@
         ${bills.length ? `<div class="ut-bills">${bills.map((b) => utBillRow(b, u)).join("")}</div>
           <p class="muted">Ticked bills are on the invoice. ${esc(utTypesText(st.includedTypes))} are ticked by default; trash, other and Telecom bills are listed unticked. Change a bill's type and it is remembered for that vendor.</p>`
           : `<p class="muted">No Utilities or Telecom expenses for this property in ${esc(RL.monthLabel(u.month))}.</p>`}
+        ${utDupHTML(u, lines)}
+        ${utGroupsHTML(lines)}
         <div class="stmt ut-totals" data-testid="ut-totals">
-          <div class="r"><span>${esc(RL.invoiceSubtotalLabel({ items: bills.filter((b) => u.included.includes(b.id)), included_types: st.includedTypes }))}</span><span data-testid="ut-subtotal">${fmt.format(totals.subtotal)}</span></div>
+          <div class="r"><span>${esc(RL.invoiceSubtotalLabel({ items: lines, included_types: st.includedTypes }))}</span><span data-testid="ut-subtotal">${fmt.format(totals.subtotal)}</span></div>
           <div class="r"><span>Monthly utility allowance</span><span>${fmt.format(-totals.allowance)}</span></div>
           <div class="r tot"><span>Amount due</span><span data-testid="ut-due">${fmt.format(totals.due)}</span></div>
           ${totals.unused ? `<div class="r muted"><span>Unused allowance (doesn't carry over)</span><span>${fmt.format(totals.unused)}</span></div>` : ""}
@@ -1936,7 +2169,7 @@
       const month = t.dataset.ut === "month" ? (t.value || u.month) : u.month;
       const property = t.dataset.ut === "property" ? t.value : u.property;
       const keep = { landlord: u.landlord, invoiceDate: u.invoiceDate, dueDate: u.dueDate, dueTouched: u.dueTouched };
-      S.util = { ...utNew(property, month), landlord: keep.landlord };
+      S.util = utReady({ ...utNew(property, month), landlord: keep.landlord });
       if (property === u.property) Object.assign(S.util, { invoiceDate: keep.invoiceDate, dueDate: keep.dueDate, dueTouched: keep.dueTouched, notes: u.notes });
     } else if (t.dataset.ut === "invoiceDate") {
       u.invoiceDate = t.value || u.invoiceDate;
@@ -1948,7 +2181,10 @@
       u.types[t.dataset.utType] = t.value;
       const b = RL.utilityBills(S.data, u.property, u.month, u.types).find((x) => x.id === t.dataset.utType);
       const on = b && b.category !== "Telecom" && RL.utilityIncludedByDefault(t.value, RL.utilitySettings(S.data.properties.find((p) => p.name === u.property)).includedTypes);
-      u.included = on ? [...new Set([...u.included, t.dataset.utType])] : u.included.filter((x) => x !== t.dataset.utType);
+      const id = t.dataset.utType;
+      u.included = u.included.filter((x) => x !== id && x !== RL.partKey(id, "gas") && x !== RL.partKey(id, "electric"));
+      const nb = utBills(u).find((x) => x.id === id);
+      if (on && nb) u.included.push(...utDefaultKeysFor(nb).length || !nb.split ? utDefaultKeysFor(nb) : RL.SPLIT_PARTS.map((p) => RL.partKey(id, p)));
     }
     const y = window.scrollY;
     render();
@@ -1956,7 +2192,7 @@
   }
   function utStart(property, month, inv) {
     S.tab = "utilities"; S.page = "";
-    S.util = utNew(property, month, inv || null);
+    S.util = utReady(utNew(property, month, inv || null));
     closeSheet();
     render();
     window.scrollTo(0, 0);
@@ -1986,10 +2222,10 @@
     let r;
     try {
       r = RL.generateUtilityInvoice(clone(), { id: u.editingId || undefined, property: u.property, month: u.month, includedIds: u.included, typeChoices: u.types,
-        tenant: u.tenant, invoiceDate: u.invoiceDate, dueDate: u.dueDate, notes: u.notes, allowance: u.allowance, landlord: u.landlord });
+        tenant: u.tenant, invoiceDate: u.invoiceDate, dueDate: u.dueDate, notes: u.notes, allowance: u.allowance, landlord: u.landlord, splits: utSplitPayload(u) });
     } catch (e) { alert(e.message); return; }
     if (!(await commit(r.data, [], `Invoice ${r.invoice.number} saved`))) return;
-    S.util.editingId = r.invoice.id; S.util.types = {};
+    S.util.editingId = r.invoice.id; S.util.types = {}; S.util.splits = null; utReady(S.util);
     render();
     try { await utDownload(r.invoice, mode); } catch (e) { alert(e.message || "Couldn't build the download."); }
   }
@@ -1999,7 +2235,8 @@
     openSheet({ title: inv.number,
       body: () => `<div class="card" data-testid="ut-detail"><div class="row"><b style="flex:1">${esc(inv.property)} · ${esc(RL.monthLabel(inv.month))}</b>${utStatusPill(inv.status)}</div>
         <div class="muted">${esc(inv.tenant || "No tenant")} · invoice ${esc(niceDate(inv.invoice_date))} · due ${esc(niceDate(inv.due_date))}${inv.status === "paid" ? ` · paid ${esc(niceDate(inv.paid_date))}` : ""}</div>
-        <div class="stmt">${inv.items.map((i) => `<div class="r"><span>${esc(i.vendor || "(no vendor)")} <span class="muted">${esc(RL.utilityTypeLabel(i.type))}</span></span><span>${fmt.format(i.amount)}</span></div>`).join("")}
+        ${utGroupsHTML(inv.items)}
+        <div class="stmt">
           <div class="r"><span>${esc(RL.invoiceSubtotalLabel(inv))}</span><span>${fmt.format(inv.total)}</span></div>
           <div class="r"><span>Allowance</span><span>${fmt.format(-inv.allowance)}</span></div>
           <div class="r tot"><span>Amount due</span><span>${fmt.format(inv.amount_due)}</span></div></div></div>
@@ -2184,6 +2421,9 @@
     else if (a === "toggle-recurring") toggleRecurring(el.dataset.id);
     else if (a === "ut-start") utStart(el.dataset.property, el.dataset.month);
     else if (a === "ut-generate") utGenerate(el.dataset.mode);
+    else if (a === "ut-read-bill") utReadBill(el.dataset.id);
+    else if (a === "ut-unsplit") utUnsplit(el.dataset.id);
+    else if (a === "ut-split-choice") utChoice(el.dataset.id, el.dataset.use);
     else if (a === "ut-new") { S.util = null; render(); }
     else if (a === "ut-open") utOpen(el.dataset.id);
     else if (a === "ut-edit") { const inv = utInv(el.dataset.id); if (inv) utStart(inv.property, inv.month, inv); }
@@ -2241,6 +2481,7 @@
   document.addEventListener("input", (e) => {
     if (e.target.dataset.input === "search") { S.search = e.target.value; render(); }
     else if (e.target.dataset.utText && S.util) S.util[e.target.dataset.utText] = e.target.value;
+    else if (e.target.dataset.utSplit && S.util) utSplitInput(e.target);
     else if (e.target.dataset.scan != null && e.target.dataset.field) {
       const it = scanItems[Number(e.target.dataset.scan)];
       if (it && it.draft) it.draft[e.target.dataset.field] = e.target.value;

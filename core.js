@@ -662,13 +662,34 @@
       const include = e.category !== "Telecom" && utilityIncludedByDefault(type, st.includedTypes);
       return { id: e.id, date: e.date, vendor: e.vendor || "", category: e.category, notes: e.notes || "", amount: r2(e.amount),
         type, autoType: auto, savedType: saved || "", defaultInclude: include, attachments: e.attachments || [] };
+    }).map((b) => {
+      // a saved split applies while the bill is Electric + Gas and the two parts still add up to the bill amount
+      const sp = (data.utilitySplits || {})[b.id];
+      if (sp && isSplittable(b) && checkSplit(b.amount, sp.gas, sp.electric).ok) b.split = { ...sp };
+      if (b.split) {
+        b.telecom = b.category === "Telecom";
+        b.defaultParts = { gas: !b.telecom && st.includedTypes.includes("gas"), electric: !b.telecom && st.includedTypes.includes("electric") };
+      }
+      return b;
     });
   }
   // Telecom is always listed but never ticked until the user ticks it; a bill whose type is changed re-checks by type.
-  const utilityDefaultIds = (bills) => bills.filter((b) => b.defaultInclude).map((b) => b.id);
+  // A split bill contributes one key per part ("<id>#gas", "<id>#electric").
+  const utilityDefaultIds = (bills) => bills.flatMap((b) => (b.split ? SPLIT_PARTS.filter((p) => b.defaultParts[p]).map((p) => partKey(b.id, p))
+    : (b.defaultInclude ? [b.id] : [])));
+  // The invoice lines that the ticked keys stand for (a split bill gives one line per ticked part).
+  function utilityLines(bills, includedIds) {
+    const set = new Set(includedIds), out = [];
+    for (const b of bills) {
+      if (b.split) {
+        for (const p of SPLIT_PARTS) if (set.has(partKey(b.id, p))) out.push({ id: b.id, date: b.date, vendor: b.vendor, category: b.category, type: p, amount: r2(b.split[p]), part: p,
+          ...(p === "electric" && b.split.cca ? { cca: true } : {}) });
+      } else if (set.has(b.id)) out.push({ id: b.id, date: b.date, vendor: b.vendor, category: b.category, type: b.type, amount: b.amount });
+    }
+    return out;
+  }
   function utilityTotals(bills, includedIds, allowance) {
-    const set = new Set(includedIds);
-    const subtotal = r2(bills.filter((b) => set.has(b.id)).reduce((s, b) => s + b.amount, 0));
+    const subtotal = r2(utilityLines(bills, includedIds).reduce((s, l) => s + l.amount, 0));
     const al = r2(Math.max(0, Number(allowance) || 0));
     return { subtotal, allowance: al, due: r2(Math.max(0, subtotal - al)), unused: r2(Math.max(0, al - subtotal)) };
   }
@@ -704,7 +725,9 @@
     const date = normalizeDate(i && i.date);
     if (!i || !strip(i.id) || !date) throw new LedgerError("An invoice line needs an expense and a date.");
     const amount = money(i.amount, "An invoice line amount", { positive: false });
-    return { id: String(i.id), date, vendor: strip(i.vendor), category: strip(i.category), type: UTILITY_BILL_TYPES.includes(i.type) ? i.type : "other", amount };
+    const rec = { id: String(i.id), date, vendor: strip(i.vendor), category: strip(i.category), type: UTILITY_BILL_TYPES.includes(i.type) ? i.type : "other", amount };
+    if (SPLIT_PARTS.includes(i.part)) { rec.part = i.part; rec.type = i.part; if (i.part === "electric" && i.cca === true) rec.cca = true; }
+    return rec;
   }
   function cleanInvoice(r) {
     r = r || {};
@@ -739,8 +762,10 @@
     }
     return out;
   }
-  function invoicesText(list) {
+  function invoicesText(list, splits) {
     const rows = (list || []).map(cleanInvoice);
+    const sp = cleanSplits(splits);
+    if (Object.keys(sp).length) return pyDumps({ version: 1, invoices: rows, splits: sp }, true).replace(/("version": \d+)\.0\b/g, "$1") + "\n";
     return pyDumps({ version: 1, invoices: rows }, true).replace(/("version": \d+)\.0\b/g, "$1") + "\n";
   }
 
@@ -757,10 +782,25 @@
     if (old && old.status === "paid") throw new LedgerError("A paid invoice can't be changed. Unmark it as paid first.");
     const bills = o.bills || utilityBills(data, o.property, o.month, o.typeChoices);
     const set = new Set(o.includedIds || []);
-    const chosen = bills.filter((b) => set.has(b.id)).map((b) => {      // a type picked in the builder wins
+    const typed = bills.map((b) => {      // a type picked in the builder wins
       const t = o.typeChoices && o.typeChoices[b.id];
       return UTILITY_BILL_TYPES.includes(t) ? { ...b, type: t } : b;
     });
+    // splits typed in the builder (o.splits: { expenseId: { gas, electric, cca?, source? } | null to remove }) win over the saved ones
+    const splitMap = { ...(data.utilitySplits || {}) };
+    for (const [id, v] of Object.entries(o.splits || {})) { if (v === null) delete splitMap[id]; else Object.assign(splitMap, cleanSplits({ [id]: v })); }
+    const withSplits = typed.map((b) => {
+      const q = { ...b }; delete q.split; delete q.defaultParts;
+      const sp = splitMap[b.id];
+      if (sp && isSplittable(q) && checkSplit(q.amount, sp.gas, sp.electric).ok) q.split = { ...sp };
+      return q;
+    });
+    for (const b of withSplits) {       // a split that no longer adds up can't be invoiced by parts
+      if (!b.split && isSplittable(b) && splitMap[b.id] && SPLIT_PARTS.some((p) => set.has(partKey(b.id, p)))) {
+        throw new LedgerError(`The Gas and Electric amounts for ${b.vendor || "the bill"} must add up to ${moneyText(b.amount)}.`);
+      }
+    }
+    const chosen = utilityLines(withSplits, [...set]);
     if (!chosen.length) throw new LedgerError("Tick at least one bill to invoice.");
     const st = utilitySettings(prop);
     const allowance = o.allowance === "" || o.allowance == null ? st.allowance : money(o.allowance, "The allowance");
@@ -771,11 +811,12 @@
     const inv = cleanInvoice({
       id: old ? old.id : newId(), number: old ? old.number : utilityInvoiceNumber(o.property, o.month, others),
       property: o.property, tenant: o.tenant, month: o.month,
-      items: chosen.map((b) => ({ id: b.id, date: b.date, vendor: b.vendor, category: b.category, type: b.type, amount: b.amount })),
+      items: chosen,
       included_types: st.includedTypes, allowance, invoice_date: invoiceDate, due_date: dueDate, notes: o.notes,
       landlord: o.landlord !== undefined ? o.landlord : ((data.taxSettings && data.taxSettings.landlord) || ""),
       status: old ? old.status : "draft", paid_date: "", income_id: old ? old.income_id : "" });
-    const next = { ...data, utilityInvoices: old ? data.utilityInvoices.map((i) => (i.id === old.id ? inv : i)) : [...(data.utilityInvoices || []), inv] };
+    const next = { ...data, utilityInvoices: old ? data.utilityInvoices.map((i) => (i.id === old.id ? inv : i)) : [...(data.utilityInvoices || []), inv],
+      utilitySplits: cleanSplits(splitMap) };
     // remember: invoice notes per property, bill types changed by the user per vendor, the landlord's From text
     const vt = { ...st.vendorTypes };
     for (const b of bills) {
@@ -864,6 +905,42 @@
   }
   const invoiceFileName = (inv) => `Utility-invoice-${inv.number}`.replace(/[^A-Za-z0-9._-]+/g, "-");
 
+  /* Group an invoice's lines by type: Electric (the SDG&E electric part plus any separate San Diego Community Power bills),
+     Gas, Water, then Trash / Other / unsplit Electric + Gas. */
+  const GROUP_ORDER = ["electric", "gas", "water", "trash", "other", "electric+gas"];
+  const GROUP_LABEL = { electric: "Electric", gas: "Gas", water: "Water", trash: "Trash", other: "Other", "electric+gas": "Electric + Gas (not split)" };
+  const monShort = (iso) => `${MONTHS_FULL[Number(iso.slice(5, 7)) - 1].slice(0, 3).replace(/^./, (c) => c.toUpperCase())}`;
+  function lineDetail(it) {
+    const who = it.vendor || "(no vendor)";
+    if (it.part === "electric") return `${who} ${monShort(it.date)} bill – ${it.cca ? "electric delivery + CCA generation" : "electric"}`;
+    if (it.part === "gas") return `${who} ${monShort(it.date)} bill – gas`;
+    return who;
+  }
+  function utilityGroups(inv) {
+    const items = (inv.items || []).map((i) => (typeof i === "object" ? i : null)).filter(Boolean);
+    const map = new Map();
+    for (const it of items) {
+      const key = it.part ? it.part : (GROUP_ORDER.includes(it.type) ? it.type : "other");
+      if (!map.has(key)) map.set(key, []);
+      map.get(key).push({ ...it, detail: lineDetail(it) });
+    }
+    return GROUP_ORDER.filter((k) => map.has(k)).map((k) => ({ key: k, label: GROUP_LABEL[k], lines: map.get(k), subtotal: r2(map.get(k).reduce((s, l) => s + l.amount, 0)) }));
+  }
+  const isSdcpLine = (l) => /community power|\bsdcp\b/i.test(`${l.vendor || ""}`);
+  /* Possible double counting: a separate SDCP expense is on the invoice while the SDG&E electric part already includes CCA generation. */
+  function utilityDuplicateWarnings(data, propertyName, month, lines) {
+    const out = [];
+    const sdcp = lines.filter((l) => !l.part && isSdcpLine(l));
+    if (!sdcp.length) return out;
+    const elec = lines.filter((l) => l.part === "electric");
+    const unsplit = lines.filter((l) => !l.part && l.type === "electric+gas");
+    if (elec.length) {
+      out.push(`Possible duplicate: ${sdcp.map((l) => l.vendor).join(", ")} is billed separately, and the SDG&E electric part ${elec.some((l) => l.cca) ? "includes" : "may include"} CCA generation. Untick one of them if the SDCP charges are already in the SDG&E bill.`);
+    } else if (unsplit.length) {
+      out.push(`Possible duplicate: ${sdcp.map((l) => l.vendor).join(", ")} is billed separately, and the SDG&E bill may already include CCA generation. Split the SDG&E bill or untick the SDCP bill if it is counted twice.`);
+    }
+    return out;
+  }
   /* -- invoice PDF (one page, Helvetica; text metrics in 1/1000 em) */
   const HELV = [278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,
     1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,
@@ -918,8 +995,8 @@
     const T = (s, size, bold, x, y) => [pdfSafe(s), size, !!bold, x, y];
     const TR = (s, size, bold, xr, y) => [pdfSafe(s), size, !!bold, xr - textWidth(s, size, bold), y];
     const rule = (y, w, gray, x1, x2) => ({ op: "line", x1: x1 == null ? L : x1, y1: y, x2: x2 == null ? R : x2, y2: y, w, gray: gray || 0 });
-    const header = (y) => [{ op: "rect", x: L, y: y - 6, w: R - L, h: 20, gray: 0.93 }, T("Date", 9, true, L + 6, y), T("Vendor", 9, true, 130, y),
-      T("Type", 9, true, 322, y), T("Category", 9, true, 424, y), TR("Amount", 9, true, R - 6, y)];
+    const header = (y) => [{ op: "rect", x: L, y: y - 6, w: R - L, h: 20, gray: 0.93 }, T("Date", 9, true, L + 6, y), T("Bill", 9, true, 118, y),
+      T("Category", 9, true, 424, y), TR("Amount", 9, true, R - 6, y)];
     const page = [];
     page.push(TR("INVOICE", 26, true, R, 738));
     const meta = [["Invoice no.", inv.number], ["Invoice date", dateLabel(inv.invoice_date)], ["Due date", dateLabel(inv.due_date)], ["Billing month", monthLabel(inv.month)]];
@@ -936,22 +1013,29 @@
     y -= 22;
     const pages = [page];
     let cur = page;
-    for (const it of inv.items) {
-      if (y < 96) {
-        cur = []; pages.push(cur); y = 730; cur.push(...header(y)); y -= 22;
+    const groups = utilityGroups(inv);
+    for (const g of groups) {
+      if (y < 130) { cur = []; pages.push(cur); y = 730; cur.push(...header(y)); y -= 22; }
+      // group heading with its subtotal (Electric = SDG&E electric part + separate SDCP bills)
+      cur.push({ op: "rect", x: L, y: y - 5, w: R - L, h: 17, gray: 0.965 });
+      cur.push(T(g.label, 10, true, L + 6, y));
+      cur.push(TR(moneyText(g.subtotal), 10, true, R - 6, y));
+      y -= 19;
+      for (const it of g.lines) {
+        if (y < 96) { cur = []; pages.push(cur); y = 730; cur.push(...header(y)); y -= 22; }
+        cur.push(T(dateLabel(it.date), 9.5, false, L + 6, y));
+        cur.push(T(fitText(it.detail, 9.5, false, 300), 9.5, false, 118, y));
+        cur.push(T(it.category, 9.5, false, 424, y));
+        cur.push(TR(moneyText(it.amount), 9.5, false, R - 6, y));
+        y -= 15;
       }
-      cur.push(T(dateLabel(it.date), 10, false, L + 6, y));
-      cur.push(T(fitText(it.vendor || "(no vendor)", 10, false, 186), 10, false, 130, y));
-      cur.push(T(utilityTypeLabel(it.type), 10, false, 322, y));
-      cur.push(T(it.category, 10, false, 424, y));
-      cur.push(TR(moneyText(it.amount), 10, false, R - 6, y));
-      cur.push(rule(y - 6, 0.4, 0.8));
-      y -= 17;
+      cur.push(rule(y + 8, 0.4, 0.8));
+      y -= 6;
     }
     if (y < 215) { cur = []; pages.push(cur); y = 730; }
-    y -= 8;
+    y -= 4;
     const row = (label, val, bold, size) => { cur.push(T(label, size || 10, bold, 330, y)); cur.push(TR(val, size || 10, bold, R - 6, y)); y -= 17; };
-    row(`${invoiceSubtotalLabel(inv)} (${inv.items.length} bill${inv.items.length === 1 ? "" : "s"})`, moneyText(inv.total), false);
+    row(`Total ${invoiceSubtotalLabel(inv)} (${inv.items.length} line${inv.items.length === 1 ? "" : "s"})`, moneyText(inv.total), false);
     row("Monthly utility allowance", moneyText(-inv.allowance), false);
     cur.push(rule(y + 9, 0.8, 0, 330, R)); y -= 6;
     row("AMOUNT DUE", moneyText(inv.amount_due), true, 14);
@@ -964,6 +1048,93 @@
       for (const ln of wrapText(inv.notes, 10, false, R - L)) { if (y < 50) break; cur.push(T(ln, 10, false, L, y)); y -= 13; }
     }
     return buildPdf(pages);
+  }
+
+  /* ---------------------------------------------------------------- gas / electric split of combined bills (2.0.15)
+     An SDG&E bill covers gas and electric in one ledger amount. The split lives in utility_invoices.json ("splits", keyed by
+     expense id) so transactions.csv is unchanged. An invoice stores the part ("gas" | "electric") of each split line. */
+  const SPLIT_PARTS = ["gas", "electric"];
+  const partKey = (id, part) => `${id}#${part}`;
+  const isSplittable = (b) => b.type === "electric+gas";
+  const fmtMoney = (v) => moneyText(v);
+
+  function cleanSplits(obj) {
+    const out = {};
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return out;
+    for (const id of Object.keys(obj).sort()) {
+      const s = obj[id];
+      if (!id || id === "__proto__" || !s || typeof s !== "object" || Array.isArray(s)) continue;
+      const num = (v) => { if (typeof v !== "number" && typeof v !== "string") return null; if (v === "") return null;
+        try { const n = parseAmount(v); return isFinite(n) && n >= 0 ? round(n, 2) : null; } catch (e) { return null; } };
+      const gas = num(s.gas), electric = num(s.electric);
+      if (gas === null || electric === null) continue;
+      const rec = { gas, electric };
+      if (s.cca === true) rec.cca = true;
+      if (typeof s.source === "string" && ["receipt", "manual"].includes(s.source)) rec.source = s.source;
+      out[id] = rec;
+    }
+    return out;
+  }
+  function splitsFromText(text) {
+    if (!strip(text)) return {};
+    let d;
+    try { d = JSON.parse(text); } catch (e) { throw new LedgerError(`${UTILITY_INVOICES} is not valid JSON.`); }
+    return d && typeof d === "object" && !Array.isArray(d) ? cleanSplits(d.splits) : {};
+  }
+  // Check a split against the bill amount. Returns { ok, gas, electric, sum, diff, message }.
+  function checkSplit(amount, gas, electric) {
+    const n = (v) => { if (v === "" || v === null || v === undefined) return null; const x = Number(String(v).replace(/[$,\s]/g, "")); return isFinite(x) ? r2(x) : NaN; };
+    const g = n(gas), e = n(electric), bill = r2(amount);
+    if (g === null || e === null) return { ok: false, gas: g, electric: e, message: "Enter both the Gas and the Electric amount." };
+    if (Number.isNaN(g) || Number.isNaN(e)) return { ok: false, gas: g, electric: e, message: "The Gas and Electric amounts must be numbers." };
+    if (g < 0 || e < 0) return { ok: false, gas: g, electric: e, message: "The Gas and Electric amounts can't be negative." };
+    const sum = r2(g + e), diff = r2(sum - bill);
+    if (Math.abs(diff) >= 0.005) return { ok: false, gas: g, electric: e, sum, diff,
+      message: `Gas ${fmtMoney(g)} + Electric ${fmtMoney(e)} = ${fmtMoney(sum)}, but the bill is ${fmtMoney(bill)}.` };
+    return { ok: true, gas: g, electric: e, sum, diff: 0, message: "" };
+  }
+  // "Electric = bill − gas": the other part is filled from the one that was typed.
+  function balanceSplit(amount, typed, value) {
+    const v = Number(String(value).replace(/[$,\s]/g, ""));
+    if (value === "" || value === null || value === undefined || !isFinite(v)) return { gas: "", electric: "" };
+    const other = r2(r2(amount) - r2(v));
+    return typed === "gas" ? { gas: r2(v), electric: other } : { gas: other, electric: r2(v) };
+  }
+
+  /* Read the "Summary of Current Charges" of an SDG&E bill from its text. Works on text with or without line breaks. */
+  function parseUtilitySummary(text) {
+    const t = String(text || "").replace(/\u00a0/g, " ").replace(/[ \t]+/g, " ");
+    const amt = "(-?\\$?\\s?\\d[\\d,]*\\.\\d{2})(?!\\d)";
+    const num = (s) => { const v = Number(String(s).replace(/[$,\s]/g, "")); return isFinite(v) ? r2(v) : null; };
+    const find = (re) => { const m = re.exec(t); return m ? num(m[1]) : null; };
+    const gas = find(new RegExp(`(?<![A-Za-z])Gas\\b(?:(?!Electric|Total)[\\s\\S]){0,60}?${amt}`, "i"));
+    const delivery = find(new RegExp(`Electric\\s+Delivery\\b[\\s\\S]{0,60}?${amt}`, "i"));
+    const cca = find(new RegExp(`CCA\\s+Electric\\s+Generation\\b[\\s\\S]{0,60}?${amt}`, "i"));
+    let total = find(new RegExp(`Total\\s+Charges\\s+this\\s+Month\\b[\\s\\S]{0,40}?${amt}`, "i"));
+    if (total === null) total = find(new RegExp(`Total\\s+Current\\s+Charges\\b[\\s\\S]{0,40}?${amt}`, "i"));
+    const found = gas !== null && (delivery !== null || cca !== null);
+    const electric = found ? r2((delivery || 0) + (cca || 0)) : null;
+    const sum = found ? r2(gas + electric) : null;
+    return { found, gas: found ? gas : null, electric, delivery, cca, total, sum,
+      partsMatchTotal: found && total !== null ? Math.abs(sum - total) < 0.005 : null };
+  }
+  /* Compare what was read with the ledger amount. status: match | total-differs | mismatch | none */
+  function splitFromSummary(summary, billAmount) {
+    const bill = r2(billAmount);
+    if (!summary || !summary.found) return { status: "none", bill, message: "Enter the Gas amount from your bill's Summary of Current Charges." };
+    const base = { gas: summary.gas, electric: summary.electric, sum: summary.sum, total: summary.total, bill, cca: summary.cca !== null };
+    if (Math.abs(summary.sum - bill) < 0.005) return { ...base, status: "match", message: `Read from the bill: Gas ${fmtMoney(summary.gas)}, Electric ${fmtMoney(summary.electric)}.` };
+    if (summary.total !== null && Math.abs(summary.sum - summary.total) < 0.005) {
+      return { ...base, status: "total-differs", message: `The bill's parts add up to ${fmtMoney(summary.sum)} (Total Charges this Month), but this expense is ${fmtMoney(bill)}. Choose which amount to use.` };
+    }
+    return { ...base, status: "mismatch", message: `The bill's parts add up to ${fmtMoney(summary.sum)}${summary.total !== null ? ` and Total Charges this Month is ${fmtMoney(summary.total)}` : ""}, but this expense is ${fmtMoney(bill)}. Check the amounts before using them.` };
+  }
+  // Scale a split read from the bill to the ledger amount (used when the user chooses the expense amount).
+  function fitSplitToBill(gas, electric, billAmount) {
+    const bill = r2(billAmount), sum = r2(gas + electric);
+    if (!(sum > 0)) return { gas: 0, electric: bill };
+    const g = r2(gas * bill / sum);
+    return { gas: g, electric: r2(bill - g) };
   }
 
   /* ---------------------------------------------------------------- recurring.json (2.0.12) */
@@ -1244,7 +1415,7 @@
     return { expenses, income, properties: props.properties, taxRatePercent: props.taxRatePercent,
       deposits: parseTable(t(DEPOSITS), DEPOSIT_COLS, DEPOSITS), leases: parseTable(t(LEASES), LEASE_COLS, LEASES),
       trips: parseTable(t(MILEAGE), MILEAGE_COLS, MILEAGE), taxSettings: taxSettingsFromText(t(TAX_SETTINGS)),
-      recurring: recurringFromText(t(RECURRING)), utilityInvoices: invoicesFromText(t(UTILITY_INVOICES)), rules: rulesFromText(t(RULES)) };
+      recurring: recurringFromText(t(RECURRING)), utilityInvoices: invoicesFromText(t(UTILITY_INVOICES)), utilitySplits: splitsFromText(t(UTILITY_INVOICES)), rules: rulesFromText(t(RULES)) };
   }
   function validateFile(name, text) {
     if (name === LOG) recordsFromCsvText(text);
@@ -1294,7 +1465,8 @@
       trips: unique((data.trips || []).map(cleanTrip), "trips"),
       taxSettings: cleanTaxSettings(data.taxSettings || defaultTaxSettings()),
       recurring: unique((data.recurring || []).map(cleanRecurring), "recurring entries"),
-      utilityInvoices: unique((data.utilityInvoices || []).map(cleanInvoice), "utility invoices") };
+      utilityInvoices: unique((data.utilityInvoices || []).map(cleanInvoice), "utility invoices"),
+      utilitySplits: cleanSplits(data.utilitySplits) };
   }
   function textsFor(clean) {
     return {
@@ -1305,7 +1477,7 @@
       [MILEAGE]: tableText(clean.trips, MILEAGE_COLS, "date"),
       [TAX_SETTINGS]: taxSettingsText(clean.taxSettings),
       [RECURRING]: recurringText(clean.recurring),
-      [UTILITY_INVOICES]: invoicesText(clean.utilityInvoices),
+      [UTILITY_INVOICES]: invoicesText(clean.utilityInvoices, clean.utilitySplits),
     };
   }
   // Learn vendor -> category choices exactly like the desktop's _commit.
@@ -2574,11 +2746,12 @@
       const oldData = parseAll(this.texts);   // fresh copy: the caller may have changed this.data in place
       if (newData.recurring === undefined) newData = { ...newData, recurring: oldData.recurring };   // older callers keep the schedule
       if (newData.utilityInvoices === undefined) newData = { ...newData, utilityInvoices: oldData.utilityInvoices };
+      if (newData.utilitySplits === undefined) newData = { ...newData, utilitySplits: oldData.utilitySplits };
       const clean = prepare(newData);
       const texts = textsFor(clean);
       // recurring.json is only created once there is something in it (older repos stay untouched)
       if (!clean.recurring.length && !this.shas[RECURRING]) delete texts[RECURRING];
-      if (!clean.utilityInvoices.length && !this.shas[UTILITY_INVOICES]) delete texts[UTILITY_INVOICES];
+      if (!clean.utilityInvoices.length && !Object.keys(clean.utilitySplits).length && !this.shas[UTILITY_INVOICES]) delete texts[UTILITY_INVOICES];
       let rules = learnFromSave(oldData.rules, oldData, clean);
       texts[RULES] = rulesText(rules);
       const changed = SYNCED_FILES.filter((n) => n in texts && (normText(texts[n]) !== normText(this.texts[n]) || !this.shas[n]));
@@ -2694,6 +2867,8 @@
     activeLease, utilityTenant, cleanInvoice, invoicesFromText, invoicesText, liveInvoice, generateUtilityInvoice, markInvoiceSent, markInvoicePaid,
     unmarkInvoicePaid, voidInvoice, invoiceHasIncome, utilityReminders, invoiceReceiptPaths, invoiceFileName, utilityInvoicePdf, invoiceSubtotalLabel,
     textWidth, utilityVendorKey, cleanUtilityFields,
+    SPLIT_PARTS, partKey, isSplittable, cleanSplits, splitsFromText, checkSplit, balanceSplit, parseUtilitySummary, splitFromSummary, fitSplitToBill,
+    utilityLines, utilityGroups, utilityDuplicateWarnings, lineDetail,
     EXPENSE_CATEGORIES, INCOME_TYPES, HEADERS, SYNCED_FILES, LOG, PROPS, RULES, DEPOSITS, LEASES, MILEAGE, TAX_SETTINGS, RECURRING,
     RECURRING_FREQUENCIES, FREQUENCY_LABEL, daysInMonth, clampedDate, cleanRecurring, recurringFromText, recurringText, recurringDates,
     recurringTxId, nextDueDate, dueRecurring, dueTotals, postRecurring, skipRecurring, recurringFromTransaction,
