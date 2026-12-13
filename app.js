@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.13";
+  const APP_VERSION = "2.0.14";
   const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
@@ -15,11 +15,11 @@
   const $ = (id) => document.getElementById(id);
   const val = (id) => (($(id) || {}).value || "").trim();
   const isWide = () => window.matchMedia("(min-width: 900px)").matches;
-  const MORE_TABS = new Set(["mileage", "deposits", "recurring", "checks", "settings", "properties", "scan", "export"]);
+  const MORE_TABS = new Set(["mileage", "deposits", "recurring", "utilities", "checks", "settings", "properties", "scan", "export"]);
   const DESKTOP_NAV = [
     ["home", "🏠", "Home"], ["activity", "🧾", "Activity"], ["add", "+", "Add"], ["rent", "🗓️", "Rent roll"],
     ["---", "", "Records"],
-    ["properties", "🏘️", "Properties"], ["recurring", "🔁", "Recurring"], ["deposits", "🔐", "Deposits"], ["mileage", "🚗", "Mileage & office"],
+    ["properties", "🏘️", "Properties"], ["recurring", "🔁", "Recurring"], ["utilities", "🧾", "Utility invoices"], ["deposits", "🔐", "Deposits"], ["mileage", "🚗", "Mileage & office"],
     ["scan", "📷", "Scan receipts"], ["checks", "✅", "Data checks"],
     ["---2", "", "Files"],
     ["export", "📦", "Export & tax"], ["settings", "⚙️", "Settings"],
@@ -452,6 +452,7 @@
     return `${filters(true)}
       ${n ? `<button class="banner" style="width:100%;text-align:left;border:none;font:inherit;color:inherit" data-action="goto" data-tab="checks">⚠️ <b>${n} thing${n === 1 ? "" : "s"} to check</b> — possible duplicates, missing property, or deposits recorded as income. Tap to review.</button>` : ""}
       ${dueBannerHTML(false)}
+      ${utilityBannerHTML(3)}
       ${missingPropsBanner()}
       <div class="kpis">
         ${(() => { const h = incomeHelp(p); return kpiTileHTML("income", "Income", fmt.format(p.totalIncome), "pos", h.title, h.body, h.fact); })()}
@@ -803,6 +804,7 @@
       ${itemTab("properties", "🏘️", "Properties", "Purchase details, depreciation and mortgage")}
       ${itemTab("mileage", "🚗", "Mileage &amp; home office", "Trips, IRS rates and the home-office deduction")}
       ${itemTab("recurring", "🔁", `Recurring${dueItems().length ? ` <span class="badge">${dueItems().length}</span>` : ""}`, "Rent, HOA, mortgage, insurance and other repeats")}
+      ${itemTab("utilities", "🧾", "Utility invoices", "Monthly electric, gas &amp; water bills over the allowance")}
       ${itemTab("deposits", "🔐", "Security deposits", "Held, refunded or kept")}
       ${itemTab("scan", "📷", "Scan receipts", "Photos or PDFs, reviewed before saving")}
       ${itemTab("checks", "✅", `Data checks${n ? ` <span class="badge">${n}</span>` : ""}`, "Duplicates and missing property")}
@@ -956,6 +958,26 @@
       <div class="card"><div class="r tot" style="display:flex;justify-content:space-between;font-weight:800"><span>Total estimated depreciation · ${year}</span><span>${fmt.format(e.totalDepreciation)}</span></div></div>`
         : `<div class="card muted">No properties yet. Add one to see depreciation and property-tax estimates.</div>`}`;
   }
+  function utilityPropFieldsHTML(r) {
+    const st = RL.utilitySettings(r);
+    return `<h3 class="form-sub">Utility billing <span class="muted" style="font-weight:400">(monthly invoice for the tenant)</span></h3>
+      <label class="check"><input type="checkbox" id="prop-ut-on"${st.enabled ? " checked" : ""}> Bill this property's utilities monthly (reminder after month-end)</label>
+      <div class="form-grid">
+        <label class="f">Monthly allowance ($)<input id="prop-ut-allow" inputmode="decimal" value="${esc(st.allowance)}"></label>
+      </div>
+      <div class="muted" style="margin-top:6px">Bill types included by default</div>
+      <div class="ut-types">${RL.UTILITY_TYPES.map((t) => `<label class="check"><input type="checkbox" data-ut-prop-type="${t}"${st.includedTypes.includes(t) ? " checked" : ""}> ${esc(RL.UTILITY_TYPE_LABEL[t])}</label>`).join("")}</div>`;
+  }
+  function utilityPropFieldsFromForm(existing) {
+    const on = !!($("prop-ut-on") && $("prop-ut-on").checked);
+    const hadKeys = ["utility_billing_enabled", "utility_allowance", "utility_included_types"].some((k) => existing[k] !== undefined);
+    if (!on && !hadKeys) return {};
+    const raw = val("prop-ut-allow").replace(/[$,\s]/g, "");
+    const allowance = raw === "" ? RL.DEFAULT_UTILITY_ALLOWANCE : Number(raw);
+    if (!isFinite(allowance) || allowance < 0) throw new Error("Enter a utility allowance of zero or more.");
+    return { utility_billing_enabled: on, utility_allowance: allowance,
+      utility_included_types: [...document.querySelectorAll("[data-ut-prop-type]")].filter((c) => c.checked).map((c) => c.dataset.utPropType) };
+  }
   function propertyForm(rec) {
     const r = rec || { name: "", purchaseDate: "", purchasePrice: "", landValue: "", cashInvested: "", mortgagePayment: "", mortgageBalance: "", mortgageRate: "" };
     const money = (v) => (v === "" || v == null ? "" : Number(v));
@@ -979,6 +1001,7 @@
       </div>
       <datalist id="mv-sources"><option value="Zillow"><option value="Redfin"><option value="Realtor.com"><option value="Manual"><option value="Appraisal"></datalist>
       ${historyListHTML(r.marketValueHistory)}
+      ${utilityPropFieldsHTML(r)}
       <button class="btn" data-action="save-property" data-id="${esc(r.id || "")}">${rec ? "Save property" : "Add property"}</button>
       ${rec ? `<button class="btn danger" data-action="delete-property" data-id="${esc(r.id)}">Delete property</button>` : ""}`,
     });
@@ -993,7 +1016,7 @@
     // Use the history from the latest loaded copy (after a conflict reload too) so no past value is lost.
     const existing = id ? (S.data.properties.find((p) => p.id === id) || {}) : {};
     try {
-      const rec = RL.cleanProperty({ id: id || undefined, name, purchaseDate, purchasePrice, landValue: num("prop-land"),
+      const rec = RL.cleanProperty({ ...existing, ...utilityPropFieldsFromForm(existing), id: id || undefined, name, purchaseDate, purchasePrice, landValue: num("prop-land"),
         cashInvested: num("prop-cash"), mortgagePayment: num("prop-mpay"), mortgageBalance: num("prop-mbal"), mortgageRate: num("prop-mrate"),
         marketValue, marketValueDate, marketValueSource: val("prop-mv-source"),
         marketValueHistory: existing.marketValueHistory || [] });
@@ -1805,10 +1828,227 @@
   }
 
 
+  /* ---------------------------------------------------------------- utility invoices (2.0.14) */
+  const UT_TYPE_OPTIONS = RL.UTILITY_BILL_TYPES;
+  const utMonthStart = () => {
+    let y = Number(today().slice(0, 4)), m = Number(today().slice(5, 7)) - 1;
+    if (m < 1) { m = 12; y -= 1; }
+    return `${y}-${String(m).padStart(2, "0")}`;
+  };
+  function utNew(property, month, inv) {
+    const prop = (S.data.properties || []).find((p) => p.name === property);
+    const st = RL.utilitySettings(prop);
+    const bills = RL.utilityBills(S.data, property, month);
+    const t = today();
+    return { property, month, types: {}, included: inv ? inv.items.map((i) => i.id) : RL.utilityDefaultIds(bills),
+      tenant: inv ? inv.tenant : RL.utilityTenant(S.data, property, month), allowance: String(inv ? inv.allowance : st.allowance),
+      invoiceDate: inv ? inv.invoice_date : t, dueDate: inv ? inv.due_date : RL.addDaysISO(t, RL.DEFAULT_INVOICE_DUE_DAYS), dueTouched: !!inv,
+      notes: inv ? inv.notes : st.notes, landlord: inv && inv.landlord ? inv.landlord : ((S.data.taxSettings && S.data.taxSettings.landlord) || ""),
+      editingId: inv ? inv.id : "" };
+  }
+  function utEnsure() {
+    const names = props();
+    if (S.util && names.includes(S.util.property)) return S.util;
+    const billing = (S.data.properties || []).find((p) => RL.utilitySettings(p).enabled);
+    const property = (billing && billing.name) || defaultProp() || names[0] || "";
+    S.util = property ? utNew(property, utMonthStart()) : null;
+    return S.util;
+  }
+  const utTypesText = (types) => { const l = RL.UTILITY_TYPES.filter((t) => types.includes(t)).map((t) => RL.UTILITY_TYPE_LABEL[t].toLowerCase()); return l.length ? l[0][0].toUpperCase() + l.join(", ").slice(1) : "No"; };
+  function utilityBannerHTML(limit) {
+    const items = RL.utilityReminders(S.data, today());
+    if (!items.length) return "";
+    return items.slice(0, limit || 3).map((r) => `<div class="banner rec-banner" data-testid="util-banner"><div class="rec-banner-text">🧾 <b>${esc(r.label)}</b> · ${esc(r.property)} · ${r.bills} bill${r.bills === 1 ? "" : "s"}, ${fmt.format(r.total)}</div>
+      <div class="rec-banner-actions"><button class="btn small" data-action="ut-start" data-property="${esc(r.property)}" data-month="${r.month}">Create invoice</button></div></div>`).join("");
+  }
+  function utStatusPill(s) { return `<span class="pill-mini ut-${s}">${esc(RL.UTILITY_STATUS_LABEL[s] || s)}</span>`; }
+  function utBillRow(b, u) {
+    const on = u.included.includes(b.id);
+    return `<div class="ut-bill${on ? "" : " off"}" data-testid="ut-bill">
+      <label class="ut-chk"><input type="checkbox" data-ut-bill="${esc(b.id)}"${on ? " checked" : ""} aria-label="Include ${esc(b.vendor)}"><span class="ut-bill-main"><b>${esc(b.vendor || "(no vendor)")}</b><span class="s">${esc(niceDate(b.date))} · ${esc(b.category)}</span></span></label>
+      <select class="ut-type" data-ut-type="${esc(b.id)}" aria-label="Type of ${esc(b.vendor)}">${UT_TYPE_OPTIONS.map((t) => `<option value="${t}"${b.type === t ? " selected" : ""}>${esc(RL.utilityTypeLabel(t))}</option>`).join("")}</select>
+      <span class="amt">${fmt.format(b.amount)}</span></div>`;
+  }
+  function utilityInvoiceListHTML() {
+    const list = (S.data.utilityInvoices || []).filter((i) => !S.prop || i.property === S.prop).slice().sort((a, b) => b.month.localeCompare(a.month) || b.number.localeCompare(a.number));
+    if (!list.length) return `<p class="center muted">No utility invoices yet. Build one above.</p>`;
+    const months = [...new Set(list.map((i) => i.month))];
+    return months.map((m) => `<div class="group">${esc(RL.monthLabel(m))}</div><div class="list">${list.filter((i) => i.month === m).map((i) => `<button class="item ut-inv" data-action="ut-open" data-id="${esc(i.id)}" data-testid="ut-invoice">
+      <div class="main"><div class="t">${esc(i.number)} ${utStatusPill(i.status)}</div><div class="s">${esc([i.property, i.tenant || "no tenant", `due ${niceDate(i.due_date)}`].join(" · "))}</div></div>
+      <div class="amt">${fmt.format(i.amount_due)}</div></button>`).join("")}</div>`).join("");
+  }
+  function utilitiesView() {
+    const u = utEnsure();
+    if (!u) return `${back()}<div class="card muted">Add a property first (Properties), then come back to build a utility invoice.</div>`;
+    const bills = RL.utilityBills(S.data, u.property, u.month, u.types);
+    const totals = RL.utilityTotals(bills, u.included, u.allowance === "" ? 0 : u.allowance);
+    const prop = S.data.properties.find((p) => p.name === u.property);
+    const st = RL.utilitySettings(prop);
+    const existing = RL.liveInvoice(S.data, u.property, u.month);
+    const edit = u.editingId ? S.data.utilityInvoices.find((i) => i.id === u.editingId) : null;
+    const number = edit ? edit.number : RL.utilityInvoiceNumber(u.property, u.month, S.data.utilityInvoices || []);
+    return `${back()}${utilityBannerHTML(3)}
+      <div class="card" data-testid="ut-builder"><h2>${edit ? `Edit invoice ${esc(edit.number)}` : "New utility invoice"}</h2>
+        <div class="form-grid">
+          <label class="f">Property<select id="ut-property" data-ut="property">${options(props(), u.property)}</select></label>
+          <label class="f">Billing month<input id="ut-month" type="month" data-ut="month" value="${esc(u.month)}"></label>
+        </div>
+        ${st.enabled ? "" : `<p class="muted">Utility billing is off for this property, so you won't get month-end reminders. Turn it on under Properties → Edit.</p>`}
+        ${existing && !edit ? `<p class="banner">An invoice for ${esc(RL.monthLabel(u.month))} already exists (${esc(existing.number)}, ${esc(RL.UTILITY_STATUS_LABEL[existing.status])}). Open it below to edit it; creating another makes a second invoice.</p>` : ""}
+        <div class="group">${esc(RL.monthLabel(u.month))} bills (${bills.length})</div>
+        ${bills.length ? `<div class="ut-bills">${bills.map((b) => utBillRow(b, u)).join("")}</div>
+          <p class="muted">Ticked bills are on the invoice. ${esc(utTypesText(st.includedTypes))} are ticked by default; trash, other and Telecom bills are listed unticked. Change a bill's type and it is remembered for that vendor.</p>`
+          : `<p class="muted">No Utilities or Telecom expenses for this property in ${esc(RL.monthLabel(u.month))}.</p>`}
+        <div class="stmt ut-totals" data-testid="ut-totals">
+          <div class="r"><span>${esc(RL.invoiceSubtotalLabel({ items: bills.filter((b) => u.included.includes(b.id)), included_types: st.includedTypes }))}</span><span data-testid="ut-subtotal">${fmt.format(totals.subtotal)}</span></div>
+          <div class="r"><span>Monthly utility allowance</span><span>${fmt.format(-totals.allowance)}</span></div>
+          <div class="r tot"><span>Amount due</span><span data-testid="ut-due">${fmt.format(totals.due)}</span></div>
+          ${totals.unused ? `<div class="r muted"><span>Unused allowance (doesn't carry over)</span><span>${fmt.format(totals.unused)}</span></div>` : ""}
+        </div>
+        <div class="form-grid">
+          <label class="f">Tenant<input id="ut-tenant" data-ut="tenant" value="${esc(u.tenant)}" placeholder="From the active lease"></label>
+          <label class="f">Allowance ($)<input id="ut-allowance" data-ut="allowance" inputmode="decimal" value="${esc(u.allowance)}"></label>
+          <label class="f">Invoice number<input id="ut-number" value="${esc(number)}" readonly></label>
+          <label class="f">Invoice date<input id="ut-invdate" type="date" data-ut="invoiceDate" value="${esc(u.invoiceDate)}"></label>
+          <label class="f">Due date<input id="ut-duedate" type="date" data-ut="dueDate" value="${esc(u.dueDate)}"></label>
+        </div>
+        <label class="f">From (your name and address)<textarea id="ut-landlord" data-ut-text="landlord" rows="3" placeholder="Your name&#10;Street address&#10;City, ST ZIP">${esc(u.landlord)}</textarea></label>
+        <label class="f">Notes / payment instructions<textarea id="ut-notes" data-ut-text="notes" rows="3" placeholder="e.g. Zelle to you@example.com">${esc(u.notes)}</textarea></label>
+        <button class="btn" data-save data-action="ut-generate" data-mode="pdf">${edit ? "Save changes &amp; download PDF" : "Create invoice &amp; download PDF"}</button>
+        <button class="btn secondary" data-save data-action="ut-generate" data-mode="zip">Save &amp; download ZIP with receipts</button>
+        <button class="btn secondary" data-save data-action="ut-generate" data-mode="save">Save invoice only</button>
+        ${edit ? `<button class="btn secondary" data-action="ut-new">Cancel editing</button>` : ""}
+      </div>
+      <h2 class="ut-h">Invoices</h2>${utilityInvoiceListHTML()}`;
+  }
+  function utFromDom() {
+    const u = S.util;
+    if (!u) return;
+    [["ut-tenant", "tenant"], ["ut-allowance", "allowance"]].forEach(([id, k]) => { if ($(id)) u[k] = $(id).value; });
+    if ($("ut-notes")) u.notes = $("ut-notes").value;
+    if ($("ut-landlord")) u.landlord = $("ut-landlord").value;
+  }
+  function utChange(t) {
+    const u = S.util;
+    if (!u) return;
+    utFromDom();
+    if (t.dataset.ut === "property" || t.dataset.ut === "month") {
+      const month = t.dataset.ut === "month" ? (t.value || u.month) : u.month;
+      const property = t.dataset.ut === "property" ? t.value : u.property;
+      const keep = { landlord: u.landlord, invoiceDate: u.invoiceDate, dueDate: u.dueDate, dueTouched: u.dueTouched };
+      S.util = { ...utNew(property, month), landlord: keep.landlord };
+      if (property === u.property) Object.assign(S.util, { invoiceDate: keep.invoiceDate, dueDate: keep.dueDate, dueTouched: keep.dueTouched, notes: u.notes });
+    } else if (t.dataset.ut === "invoiceDate") {
+      u.invoiceDate = t.value || u.invoiceDate;
+      if (!u.dueTouched && t.value) u.dueDate = RL.addDaysISO(t.value, RL.DEFAULT_INVOICE_DUE_DAYS);
+    } else if (t.dataset.ut === "dueDate") { u.dueDate = t.value; u.dueTouched = true; }
+    else if (t.dataset.utBill) {
+      u.included = t.checked ? [...new Set([...u.included, t.dataset.utBill])] : u.included.filter((x) => x !== t.dataset.utBill);
+    } else if (t.dataset.utType) {
+      u.types[t.dataset.utType] = t.value;
+      const b = RL.utilityBills(S.data, u.property, u.month, u.types).find((x) => x.id === t.dataset.utType);
+      const on = b && b.category !== "Telecom" && RL.utilityIncludedByDefault(t.value, RL.utilitySettings(S.data.properties.find((p) => p.name === u.property)).includedTypes);
+      u.included = on ? [...new Set([...u.included, t.dataset.utType])] : u.included.filter((x) => x !== t.dataset.utType);
+    }
+    const y = window.scrollY;
+    render();
+    window.scrollTo(0, y);
+  }
+  function utStart(property, month, inv) {
+    S.tab = "utilities"; S.page = "";
+    S.util = utNew(property, month, inv || null);
+    closeSheet();
+    render();
+    window.scrollTo(0, 0);
+  }
+  async function utDownload(inv, mode) {
+    const name = RL.invoiceFileName(inv);
+    const pdf = RL.utilityInvoicePdf(inv);
+    if (mode === "zip") {
+      const JSZip = await loadJSZip();
+      const paths = RL.invoiceReceiptPaths(S.data, inv);
+      const map = paths.length ? await S.ledger.receiptMap(paths) : {};
+      const entries = [{ name: `${name}.pdf`, bytes: pdf }];
+      Object.entries(map).forEach(([p, bytes]) => entries.push({ name: `receipts/${p.split("/").pop()}`, bytes }));
+      downloadBytes(`${name}.zip`, await RL.zipEntries(entries, JSZip), "application/zip");
+      const missing = paths.length - Object.keys(map).length;
+      toast(`ZIP downloaded${paths.length ? ` with ${Object.keys(map).length} receipt${Object.keys(map).length === 1 ? "" : "s"}` : ""}${missing ? ` (${missing} not found on GitHub)` : ""}.`);
+    } else if (mode === "pdf") {
+      downloadBytes(`${name}.pdf`, pdf, "application/pdf");
+    }
+  }
+  async function utGenerate(mode) {
+    utFromDom();
+    const u = S.util;
+    if (!u) return;
+    const existing = RL.liveInvoice(S.data, u.property, u.month);
+    if (!u.editingId && existing && !confirm(`An invoice for ${u.property} in ${RL.monthLabel(u.month)} already exists (${existing.number}, ${RL.UTILITY_STATUS_LABEL[existing.status]}).\n\nCreate another one anyway? (To change the existing invoice, cancel and open it from the list, then choose Edit.)`)) return;
+    let r;
+    try {
+      r = RL.generateUtilityInvoice(clone(), { id: u.editingId || undefined, property: u.property, month: u.month, includedIds: u.included, typeChoices: u.types,
+        tenant: u.tenant, invoiceDate: u.invoiceDate, dueDate: u.dueDate, notes: u.notes, allowance: u.allowance, landlord: u.landlord });
+    } catch (e) { alert(e.message); return; }
+    if (!(await commit(r.data, [], `Invoice ${r.invoice.number} saved`))) return;
+    S.util.editingId = r.invoice.id; S.util.types = {};
+    render();
+    try { await utDownload(r.invoice, mode); } catch (e) { alert(e.message || "Couldn't build the download."); }
+  }
+  function utOpen(id) {
+    const inv = (S.data.utilityInvoices || []).find((i) => i.id === id);
+    if (!inv) return;
+    openSheet({ title: inv.number,
+      body: () => `<div class="card" data-testid="ut-detail"><div class="row"><b style="flex:1">${esc(inv.property)} · ${esc(RL.monthLabel(inv.month))}</b>${utStatusPill(inv.status)}</div>
+        <div class="muted">${esc(inv.tenant || "No tenant")} · invoice ${esc(niceDate(inv.invoice_date))} · due ${esc(niceDate(inv.due_date))}${inv.status === "paid" ? ` · paid ${esc(niceDate(inv.paid_date))}` : ""}</div>
+        <div class="stmt">${inv.items.map((i) => `<div class="r"><span>${esc(i.vendor || "(no vendor)")} <span class="muted">${esc(RL.utilityTypeLabel(i.type))}</span></span><span>${fmt.format(i.amount)}</span></div>`).join("")}
+          <div class="r"><span>${esc(RL.invoiceSubtotalLabel(inv))}</span><span>${fmt.format(inv.total)}</span></div>
+          <div class="r"><span>Allowance</span><span>${fmt.format(-inv.allowance)}</span></div>
+          <div class="r tot"><span>Amount due</span><span>${fmt.format(inv.amount_due)}</span></div></div></div>
+        <button class="btn" data-action="ut-dl" data-mode="pdf" data-id="${esc(id)}">Download PDF</button>
+        <button class="btn secondary" data-action="ut-dl" data-mode="zip" data-id="${esc(id)}">Download ZIP with receipts</button>
+        ${inv.status === "draft" ? `<button class="btn secondary" data-save data-action="ut-sent" data-id="${esc(id)}">Mark sent</button>` : ""}
+        ${inv.status === "draft" || inv.status === "sent" ? `<button class="btn secondary" data-action="ut-paid-form" data-id="${esc(id)}">Mark paid…</button>` : ""}
+        ${inv.status === "paid" ? `<button class="btn secondary" data-save data-action="ut-unpay" data-id="${esc(id)}">Unmark paid</button>` : ""}
+        ${inv.status !== "paid" && inv.status !== "void" ? `<button class="btn secondary" data-action="ut-edit" data-id="${esc(id)}">Edit</button>` : ""}
+        ${inv.status !== "void" ? `<button class="btn danger" data-save data-action="ut-void" data-id="${esc(id)}">Void invoice</button>` : ""}` });
+  }
+  function utPaidForm(id) {
+    const inv = S.data.utilityInvoices.find((i) => i.id === id);
+    if (!inv) return;
+    openSheet({ title: `Mark ${inv.number} paid`,
+      body: () => `<label class="f">Date paid<input id="ut-paid-date" type="date" value="${esc(today())}"></label>
+        <p class="muted">${inv.amount_due > 0 ? `This adds ${fmt.format(inv.amount_due)} to your income as “${RL.UTILITY_INCOME_TYPE}” for ${esc(inv.property)}.` : "Nothing is due on this invoice, so no income is added."}</p>
+        <button class="btn" data-save data-action="ut-paid-save" data-id="${esc(id)}">Mark paid</button>` });
+  }
+  async function utApply(fn, msg) {
+    let data;
+    try { data = fn(clone()); } catch (e) { alert(e.message); return; }
+    if (await commit(data, [], msg)) { closeSheet(); render(); }
+  }
+  function utRemoveIncomeAsk(inv) {
+    const row = inv.income_id ? (S.data.income || []).find((r) => r.id === inv.income_id) : null;
+    return row ? confirm(`Also remove the ${fmt.format(row.amount)} income row dated ${row.date}?\n\nOK = remove it, Cancel = keep it.`) : false;
+  }
+  const utInv = (id) => (S.data.utilityInvoices || []).find((i) => i.id === id);
+  async function utAction(a, id) {
+    const inv = utInv(id);
+    if (!inv) return;
+    if (a === "ut-sent") await utApply((d) => RL.markInvoiceSent(d, id), "Marked sent");
+    else if (a === "ut-paid-save") { const date = val("ut-paid-date") || today(); await utApply((d) => RL.markInvoicePaid(d, id, date), "Marked paid — income added"); }
+    else if (a === "ut-unpay") {
+      if (!confirm(`Unmark ${inv.number} as paid?`)) return;
+      const rm = utRemoveIncomeAsk(inv);
+      await utApply((d) => RL.unmarkInvoicePaid(d, id, rm), rm ? "Unmarked paid — income removed" : "Unmarked paid");
+    } else if (a === "ut-void") {
+      if (!confirm(`Void ${inv.number}? It stays in the list as void.`)) return;
+      const rm = utRemoveIncomeAsk(inv);
+      await utApply((d) => RL.voidInvoice(d, id, rm), rm ? "Voided — income removed" : "Invoice voided");
+    }
+  }
+
   /* ---------------------------------------------------------------- main render */
   const TABS = [["home", "🏠", "Home"], ["activity", "🧾", "Activity"], ["add", "+", "Add"], ["rent", "🗓️", "Rent"], ["more", "☰", "More"]];
   const TITLES = { home: "Rental Ledger", activity: "Activity", rent: "Rent roll", properties: "Properties",
-    deposits: "Deposits", recurring: "Recurring", mileage: "Mileage & office", scan: "Scan receipts", checks: "Data checks",
+    deposits: "Deposits", recurring: "Recurring", utilities: "Utility invoices", mileage: "Mileage & office", scan: "Scan receipts", checks: "Data checks",
     export: "Export & tax", settings: "Settings", more: "More" };
   function phoneTabOn(k) {
     if (k === "more") return S.tab === "more" || MORE_TABS.has(S.tab);
@@ -1838,6 +2078,7 @@
     if (S.tab === "properties") return propertiesView();
     if (S.tab === "deposits") return depositsView();
     if (S.tab === "recurring") return recurringView();
+    if (S.tab === "utilities") return utilitiesView();
     if (S.tab === "mileage") return mileageView();
     if (S.tab === "scan") return scanView();
     if (S.tab === "checks") return checksView();
@@ -1941,6 +2182,14 @@
     else if (a === "save-recurring") saveRecurring(el.dataset.id);
     else if (a === "delete-recurring") deleteRecurring(el.dataset.id);
     else if (a === "toggle-recurring") toggleRecurring(el.dataset.id);
+    else if (a === "ut-start") utStart(el.dataset.property, el.dataset.month);
+    else if (a === "ut-generate") utGenerate(el.dataset.mode);
+    else if (a === "ut-new") { S.util = null; render(); }
+    else if (a === "ut-open") utOpen(el.dataset.id);
+    else if (a === "ut-edit") { const inv = utInv(el.dataset.id); if (inv) utStart(inv.property, inv.month, inv); }
+    else if (a === "ut-dl") { const inv = utInv(el.dataset.id); if (inv) utDownload(inv, el.dataset.mode).catch((err) => alert(err.message || "Couldn't build the download.")); }
+    else if (a === "ut-paid-form") utPaidForm(el.dataset.id);
+    else if (["ut-sent", "ut-paid-save", "ut-unpay", "ut-void"].includes(a)) utAction(a, el.dataset.id);
     else if (a === "post-due") postDue(null);
     else if (a === "post-one") postDue([el.dataset.key]);
     else if (a === "skip-one") skipDue(el.dataset.key);
@@ -1987,9 +2236,11 @@
     else if (t.dataset.file === "workbook") { importWorkbookFile(t.files[0]); t.value = ""; }
     else if (t.id === "scan-file-input") { handleScanFiles(t.files); t.value = ""; }
     else if (t.id === "ho-method") syncHomeOfficeForm();
+    else if (t.dataset.ut || t.dataset.utBill || t.dataset.utType) utChange(t);
   });
   document.addEventListener("input", (e) => {
     if (e.target.dataset.input === "search") { S.search = e.target.value; render(); }
+    else if (e.target.dataset.utText && S.util) S.util[e.target.dataset.utText] = e.target.value;
     else if (e.target.dataset.scan != null && e.target.dataset.field) {
       const it = scanItems[Number(e.target.dataset.scan)];
       if (it && it.draft) it.draft[e.target.dataset.field] = e.target.value;

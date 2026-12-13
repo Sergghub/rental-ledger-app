@@ -10,7 +10,7 @@
     "Other interest", "Household", "Home Improvement/Repairs", "Furniture", "Supplies",
     "Taxes", "Utilities", "Telecom", "Depreciation", "Other",
   ];
-  const INCOME_TYPES = ["Rent", "Late fees", "Application fees", "Laundry / other services", "Other"];
+  const INCOME_TYPES = ["Rent", "Late fees", "Application fees", "Laundry / other services", "Utility reimbursement", "Other"];
   const DEFAULT_TAX_RATE = 1.17;
   const HEADERS = ["ID", "Type", "Date", "Property", "Vendor or Source", "Category", "Amount",
     "Notes", "Source", "Receipts", "Period"];
@@ -29,8 +29,9 @@
   const MILEAGE = "mileage.csv";
   const TAX_SETTINGS = "tax_settings.json";
   const RECURRING = "recurring.json";
+  const UTILITY_INVOICES = "utility_invoices.json";
   // Same order as the desktop: the log goes last.
-  const SYNCED_FILES = [PROPS, TAX_SETTINGS, LEASES, DEPOSITS, MILEAGE, RECURRING, RULES, LOG];
+  const SYNCED_FILES = [PROPS, TAX_SETTINGS, LEASES, DEPOSITS, MILEAGE, RECURRING, UTILITY_INVOICES, RULES, LOG];
 
   const DEPOSIT_STATUSES = ["held", "refunded", "partially kept", "kept"];
   const DEPOSIT_COLS = [
@@ -393,7 +394,7 @@
       const rec = { id: String(p.id || newId()), name: strip(p.name), purchaseDate: normalizeDate(p.purchaseDate) || "",
         purchasePrice: parseAmount(p.purchasePrice || 0), landValue: optFloat(p.landValue) };
       PROPERTY_MONEY_FIELDS.forEach((k) => { rec[k] = optFloat(p[k]); });
-      Object.assign(rec, cleanMarket(p));
+      Object.assign(rec, cleanMarket(p), cleanUtilityFields(p), propertyExtras(p));
       props.push(rec);
     }
     let rate = data.taxRatePercent === undefined ? DEFAULT_TAX_RATE : Number(data.taxRatePercent);
@@ -411,6 +412,7 @@
         o.marketValueSource = p.marketValueSource || "";
         o.marketValueHistory = hist.map((h) => ({ date: h.date, amount: h.amount, source: h.source || "" }));
       }
+      Object.assign(o, cleanUtilityFields(p), propertyExtras(p));
       return o;
     });
     return pyDumps({ taxRatePercent: taxRate, properties: clean }, true) + "\n";
@@ -559,7 +561,9 @@
     }
     const sortedOffices = {};
     Object.keys(offices).sort().forEach((k) => { sortedOffices[k] = offices[k]; });
-    return { mileageRates: rates, homeOffice: sortedOffices };
+    const out = { mileageRates: rates, homeOffice: sortedOffices };
+    if (typeof ts.landlord === "string" && strip(ts.landlord)) out.landlord = strip(ts.landlord).slice(0, 600);   // invoice "From" text (2.0.14)
+    return out;
   }
   function taxSettingsFromText(text) {
     if (!strip(text)) return defaultTaxSettings();
@@ -568,6 +572,399 @@
     return cleanTaxSettings(d);
   }
   const taxSettingsText = (ts) => pyDumps(cleanTaxSettings(ts), true) + "\n";
+
+  /* ---------------------------------------------------------------- utility invoices (2.0.14)
+     utility_invoices.json is a synced, optional file (created once the first invoice is saved). Each property can carry
+     optional utility_* fields in properties.json. The landlord "From" text lives in tax_settings.json ("landlord"). */
+  const UTILITY_INCOME_TYPE = "Utility reimbursement";
+  const DEFAULT_UTILITY_ALLOWANCE = 200;
+  const DEFAULT_INVOICE_DUE_DAYS = 15;
+  const UTILITY_TYPES = ["electric", "gas", "water", "trash", "other"];
+  const UTILITY_TYPE_LABEL = { electric: "Electric", gas: "Gas", water: "Water", trash: "Trash", other: "Other" };
+  const DEFAULT_UTILITY_INCLUDED = ["electric", "gas", "water"];
+  const UTILITY_BILL_TYPES = ["electric", "gas", "electric+gas", "water", "trash", "other"];
+  const UTILITY_STATUSES = ["draft", "sent", "paid", "void"];
+  const UTILITY_STATUS_LABEL = { draft: "Draft", sent: "Sent", paid: "Paid", void: "Void" };
+  const utilityTypeParts = (t) => String(t || "other").split("+").filter((x) => UTILITY_TYPES.includes(x));
+  const utilityTypeLabel = (t) => { const p = utilityTypeParts(t); return (p.length ? p : ["other"]).map((x) => UTILITY_TYPE_LABEL[x]).join(" + "); };
+  const utilityCategories = () => { const l = SCHEDULE_E_LINES.find((x) => x[0] === "17"); return l ? l[2] : ["Utilities"]; };   // Schedule E line 17
+  const utilityVendorKey = (v) => strip(v).toLowerCase().replace(/\s+/g, " ");
+  const PROPERTY_KNOWN = new Set(["id", "name", "purchaseDate", "purchasePrice", "landValue", ...PROPERTY_MONEY_FIELDS, ...MARKET_FIELDS,
+    "utility_billing_enabled", "utility_allowance", "utility_included_types", "utility_vendor_types", "utility_notes"]);
+
+  // Optional per-property utility settings: only the keys present in the file are written back.
+  function cleanUtilityFields(p) {
+    const o = {};
+    if (typeof p.utility_billing_enabled === "boolean") o.utility_billing_enabled = p.utility_billing_enabled;
+    const raw = p.utility_allowance;
+    if ((typeof raw === "number" || typeof raw === "string") && raw !== "") {
+      try { const a = parseAmount(raw); if (isFinite(a) && a >= 0) o.utility_allowance = round(a, 2); } catch (e) { /* ignore a bad value */ }
+    }
+    if (Array.isArray(p.utility_included_types)) o.utility_included_types = UTILITY_TYPES.filter((t) => p.utility_included_types.includes(t));
+    const vt = p.utility_vendor_types;
+    if (vt && typeof vt === "object" && !Array.isArray(vt)) {
+      const m = {};
+      Object.keys(vt).map((k) => [utilityVendorKey(k), vt[k]]).filter(([k, v]) => k && UTILITY_BILL_TYPES.includes(v)).sort((a, b) => cmp(a[0], b[0]))
+        .forEach(([k, v]) => { m[k] = v; });
+      if (Object.keys(m).length) o.utility_vendor_types = m;
+    }
+    if (typeof p.utility_notes === "string" && strip(p.utility_notes)) o.utility_notes = strip(p.utility_notes).slice(0, 2000);
+    return o;
+  }
+  // Fields this version doesn't know are kept (text/true-false values) so a newer file isn't stripped by a save.
+  function propertyExtras(p) {
+    const o = {};
+    for (const k of Object.keys(p)) {
+      if (PROPERTY_KNOWN.has(k) || k === "__proto__") continue;
+      if (typeof p[k] === "string" || typeof p[k] === "boolean") o[k] = p[k];
+    }
+    return o;
+  }
+  function utilitySettings(p) {
+    p = p || {};
+    const f = cleanUtilityFields(p);
+    return { enabled: f.utility_billing_enabled === true,
+      allowance: f.utility_allowance === undefined ? DEFAULT_UTILITY_ALLOWANCE : f.utility_allowance,
+      includedTypes: f.utility_included_types === undefined ? [...DEFAULT_UTILITY_INCLUDED] : f.utility_included_types,
+      vendorTypes: f.utility_vendor_types || {}, notes: f.utility_notes || "" };
+  }
+
+  /* Guess a bill's type from the vendor (then the notes). SDG&E bills one amount for both electric and gas. */
+  function classifyText(s) {
+    s = ` ${String(s || "").toLowerCase()} `;
+    if (/sdg\s*&\s*e|sdg&e|\bsdge\b|san diego gas\s*(&|and)\s*electric/.test(s)) return "electric+gas";
+    if (/community power|\bsdcp\b/.test(s)) return "electric";
+    if (/water|sewer|public utilities/.test(s)) return "water";
+    if (/trash|waste|refuse|garbage|\bedco\b|\brepublic\b/.test(s)) return "trash";
+    if (/electric|\bpower\b|\bpg&e\b|\bsce\b/.test(s)) return "electric";
+    if (/\bgas\b|propane/.test(s)) return "gas";
+    return "other";
+  }
+  function classifyUtilityBill(vendor, notes) {
+    const t = classifyText(vendor);
+    return t !== "other" ? t : classifyText(notes);
+  }
+  const utilityIncludedByDefault = (type, includedTypes) => utilityTypeParts(type).some((t) => (includedTypes || DEFAULT_UTILITY_INCLUDED).includes(t));
+
+  /* The month's candidate bills for one property: expenses in the Utilities category (and Telecom, the other Schedule E
+     line 17 category), by transaction date. typeChoices: {expenseId: type} for types picked in the builder. */
+  function utilityBills(data, propertyName, month, typeChoices) {
+    const prop = (data.properties || []).find((p) => p.name === propertyName);
+    const st = utilitySettings(prop);
+    const cats = utilityCategories();
+    const rows = (data.expenses || []).filter((e) => e.property === propertyName && cats.includes(e.category) && String(e.date || "").startsWith(`${month}-`));
+    rows.sort((a, b) => cmpTuple([a.date, a.vendor || "", a.id], [b.date, b.vendor || "", b.id]));
+    return rows.map((e) => {
+      const auto = classifyUtilityBill(e.vendor, e.notes);
+      const saved = st.vendorTypes[utilityVendorKey(e.vendor)];
+      const picked = typeChoices && typeChoices[e.id];
+      const type = UTILITY_BILL_TYPES.includes(picked) ? picked : (saved || auto);
+      const include = e.category !== "Telecom" && utilityIncludedByDefault(type, st.includedTypes);
+      return { id: e.id, date: e.date, vendor: e.vendor || "", category: e.category, notes: e.notes || "", amount: r2(e.amount),
+        type, autoType: auto, savedType: saved || "", defaultInclude: include, attachments: e.attachments || [] };
+    });
+  }
+  // Telecom is always listed but never ticked until the user ticks it; a bill whose type is changed re-checks by type.
+  const utilityDefaultIds = (bills) => bills.filter((b) => b.defaultInclude).map((b) => b.id);
+  function utilityTotals(bills, includedIds, allowance) {
+    const set = new Set(includedIds);
+    const subtotal = r2(bills.filter((b) => set.has(b.id)).reduce((s, b) => s + b.amount, 0));
+    const al = r2(Math.max(0, Number(allowance) || 0));
+    return { subtotal, allowance: al, due: r2(Math.max(0, subtotal - al)), unused: r2(Math.max(0, al - subtotal)) };
+  }
+  const monthName = (month) => `${MONTHS_FULL[Number(month.slice(5, 7)) - 1][0].toUpperCase()}${MONTHS_FULL[Number(month.slice(5, 7)) - 1].slice(1)}`;
+  const monthLabel = (month) => `${monthName(month)} ${month.slice(0, 4)}`;
+  function addDaysISO(iso, n) {
+    const d = new Date(Date.UTC(Number(iso.slice(0, 4)), Number(iso.slice(5, 7)) - 1, Number(iso.slice(8, 10)) + n));
+    return `${String(d.getUTCFullYear()).padStart(4, "0")}-${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}`;
+  }
+  function propertyInitials(name) {
+    const words = strip(name).replace(/\([^)]*\)/g, " ").split(/[^A-Za-z0-9]+/).filter(Boolean);
+    if (!words.length) return "P";
+    if (words.length === 1) return words[0].slice(0, 3).toUpperCase();
+    return words.map((w) => w[0]).join("").toUpperCase().slice(0, 4);
+  }
+  function utilityInvoiceNumber(propertyName, month, existing) {
+    const base = `UT-${propertyInitials(propertyName)}-${month.replace("-", "")}`;
+    const used = new Set((existing || []).map((x) => (typeof x === "string" ? x : x.number)));
+    if (!used.has(base)) return base;
+    for (let i = 2; i < 1000; i++) if (!used.has(`${base}-${i}`)) return `${base}-${i}`;
+    return `${base}-${newId().slice(0, 4)}`;
+  }
+  // The lease in force for that property during the month (latest start wins if two overlap).
+  function activeLease(data, propertyName, month) {
+    const first = `${month}-01`, last = `${month}-${pad2(daysInMonth(Number(month.slice(0, 4)), Number(month.slice(5, 7))))}`;
+    const hits = (data.leases || []).filter((l) => l.property === propertyName && l.start <= last && (!l.end || l.end >= first));
+    hits.sort((a, b) => cmp(b.start, a.start));
+    return hits[0] || null;
+  }
+  const utilityTenant = (data, propertyName, month) => { const l = activeLease(data, propertyName, month); return l ? l.tenants : ""; };
+
+  function cleanInvoiceItem(i) {
+    const date = normalizeDate(i && i.date);
+    if (!i || !strip(i.id) || !date) throw new LedgerError("An invoice line needs an expense and a date.");
+    const amount = money(i.amount, "An invoice line amount", { positive: false });
+    return { id: String(i.id), date, vendor: strip(i.vendor), category: strip(i.category), type: UTILITY_BILL_TYPES.includes(i.type) ? i.type : "other", amount };
+  }
+  function cleanInvoice(r) {
+    r = r || {};
+    const month = strip(r.month);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) throw new LedgerError("An invoice needs a billing month (YYYY-MM).");
+    const property = strip(r.property);
+    if (!property) throw new LedgerError("An invoice needs a property.");
+    const items = (Array.isArray(r.items) ? r.items : []).map(cleanInvoiceItem);
+    const total = r2(items.reduce((s, i) => s + i.amount, 0));
+    const allowance = money(r.allowance === "" || r.allowance == null ? 0 : r.allowance, "The allowance");
+    const status = UTILITY_STATUSES.includes(r.status) ? r.status : "draft";
+    const invoiceDate = normalizeDate(r.invoice_date);
+    if (!invoiceDate) throw new LedgerError("An invoice needs an invoice date.");
+    const included = Array.isArray(r.included_types) ? UTILITY_TYPES.filter((t) => r.included_types.includes(t)) : [...DEFAULT_UTILITY_INCLUDED];
+    return { id: String(r.id || newId()), number: strip(r.number) || utilityInvoiceNumber(property, month, []), property, tenant: strip(r.tenant), month,
+      items, included_types: included, total, allowance, amount_due: r2(Math.max(0, total - allowance)),
+      invoice_date: invoiceDate, due_date: normalizeDate(r.due_date) || addDaysISO(invoiceDate, DEFAULT_INVOICE_DUE_DAYS),
+      notes: strip(r.notes), landlord: strip(r.landlord).slice(0, 600), status,
+      paid_date: status === "paid" ? (normalizeDate(r.paid_date) || "") : "", income_id: String(r.income_id || "") };
+  }
+  function invoicesFromText(text) {
+    if (!strip(text)) return [];
+    let d;
+    try { d = JSON.parse(text); } catch (e) { throw new LedgerError(`${UTILITY_INVOICES} is not valid JSON.`); }
+    const list = Array.isArray(d) ? d : (d && typeof d === "object" && Array.isArray(d.invoices) ? d.invoices : []);
+    const out = [], seen = new Set();
+    for (const raw of list) {     // a hand-edited bad row is skipped rather than blocking the ledger
+      let r;
+      try { r = cleanInvoice(raw); } catch (e) { continue; }
+      if (seen.has(r.id)) continue;
+      seen.add(r.id); out.push(r);
+    }
+    return out;
+  }
+  function invoicesText(list) {
+    const rows = (list || []).map(cleanInvoice);
+    return pyDumps({ version: 1, invoices: rows }, true).replace(/("version": \d+)\.0\b/g, "$1") + "\n";
+  }
+
+  const liveInvoice = (data, propertyName, month) => (data.utilityInvoices || []).find((i) => i.property === propertyName && i.month === month && i.status !== "void") || null;
+
+  /* Build or replace one invoice (data is not changed; the new ledger and the invoice come back).
+     o: { id?, property, month, bills, includedIds, tenant, invoiceDate, dueDate, notes, allowance, landlord, typeChoices } */
+  function generateUtilityInvoice(data, o) {
+    const prop = (data.properties || []).find((p) => p.name === o.property);
+    if (!prop) throw new LedgerError("Choose a property.");
+    if (!/^\d{4}-\d{2}$/.test(o.month || "")) throw new LedgerError("Choose a billing month.");
+    const old = o.id ? (data.utilityInvoices || []).find((i) => i.id === o.id) : null;
+    if (o.id && !old) throw new LedgerError("That invoice no longer exists.");
+    if (old && old.status === "paid") throw new LedgerError("A paid invoice can't be changed. Unmark it as paid first.");
+    const bills = o.bills || utilityBills(data, o.property, o.month, o.typeChoices);
+    const set = new Set(o.includedIds || []);
+    const chosen = bills.filter((b) => set.has(b.id)).map((b) => {      // a type picked in the builder wins
+      const t = o.typeChoices && o.typeChoices[b.id];
+      return UTILITY_BILL_TYPES.includes(t) ? { ...b, type: t } : b;
+    });
+    if (!chosen.length) throw new LedgerError("Tick at least one bill to invoice.");
+    const st = utilitySettings(prop);
+    const allowance = o.allowance === "" || o.allowance == null ? st.allowance : money(o.allowance, "The allowance");
+    const invoiceDate = normalizeDate(o.invoiceDate) || localISODate();
+    const dueDate = normalizeDate(o.dueDate) || addDaysISO(invoiceDate, DEFAULT_INVOICE_DUE_DAYS);
+    if (dueDate < invoiceDate) throw new LedgerError("The due date is before the invoice date.");
+    const others = (data.utilityInvoices || []).filter((i) => !old || i.id !== old.id);
+    const inv = cleanInvoice({
+      id: old ? old.id : newId(), number: old ? old.number : utilityInvoiceNumber(o.property, o.month, others),
+      property: o.property, tenant: o.tenant, month: o.month,
+      items: chosen.map((b) => ({ id: b.id, date: b.date, vendor: b.vendor, category: b.category, type: b.type, amount: b.amount })),
+      included_types: st.includedTypes, allowance, invoice_date: invoiceDate, due_date: dueDate, notes: o.notes,
+      landlord: o.landlord !== undefined ? o.landlord : ((data.taxSettings && data.taxSettings.landlord) || ""),
+      status: old ? old.status : "draft", paid_date: "", income_id: old ? old.income_id : "" });
+    const next = { ...data, utilityInvoices: old ? data.utilityInvoices.map((i) => (i.id === old.id ? inv : i)) : [...(data.utilityInvoices || []), inv] };
+    // remember: invoice notes per property, bill types changed by the user per vendor, the landlord's From text
+    const vt = { ...st.vendorTypes };
+    for (const b of bills) {
+      const picked = o.typeChoices && o.typeChoices[b.id];
+      if (!UTILITY_BILL_TYPES.includes(picked) || !strip(b.vendor)) continue;
+      const k = utilityVendorKey(b.vendor);
+      if (picked === b.autoType) delete vt[k]; else vt[k] = picked;
+    }
+    next.properties = (data.properties || []).map((p) => {
+      if (p.id !== prop.id) return p;
+      const q = { ...p, utility_notes: strip(o.notes) };
+      if (Object.keys(vt).length || p.utility_vendor_types) q.utility_vendor_types = vt;
+      return q;
+    });
+    if (o.landlord !== undefined) next.taxSettings = { ...(data.taxSettings || defaultTaxSettings()), landlord: strip(o.landlord) };
+    return { data: next, invoice: inv };
+  }
+
+  const invoiceIncomeId = (inv) => `ui-${inv.id}`;
+  const setInvoice = (data, id, fn) => {
+    const inv = (data.utilityInvoices || []).find((i) => i.id === id);
+    if (!inv) throw new LedgerError("That invoice no longer exists.");
+    return { ...data, utilityInvoices: data.utilityInvoices.map((i) => (i.id === id ? cleanInvoice({ ...i, ...fn(i) }) : i)) };
+  };
+  function markInvoiceSent(data, id) {
+    return setInvoice(data, id, (i) => { if (i.status === "paid" || i.status === "void") throw new LedgerError("Only a draft invoice can be marked sent."); return { status: "sent" }; });
+  }
+  // Marks paid and posts the reimbursement as income ("ui-<invoice id>", so it can never be posted twice).
+  function markInvoicePaid(data, id, paidDate) {
+    const paid = normalizeDate(paidDate) || localISODate();
+    const inv = (data.utilityInvoices || []).find((i) => i.id === id);
+    if (!inv) throw new LedgerError("That invoice no longer exists.");
+    if (inv.status === "void") throw new LedgerError("A void invoice can't be marked paid.");
+    const incomeId = invoiceIncomeId(inv);
+    let income = data.income || [];
+    let linked = "";
+    if (inv.amount_due > 0) {
+      linked = incomeId;
+      const row = { id: incomeId, date: paid, amount: inv.amount_due, property: inv.property, notes: `Utility invoice ${inv.number}`,
+        type: UTILITY_INCOME_TYPE, period: "" };
+      income = income.some((r) => r.id === incomeId) ? income.map((r) => (r.id === incomeId ? { ...r, date: paid, amount: inv.amount_due } : r)) : [...income, row];
+    }
+    return { ...setInvoice(data, id, () => ({ status: "paid", paid_date: paid, income_id: linked })), income };
+  }
+  const invoiceHasIncome = (data, inv) => !!inv.income_id && (data.income || []).some((r) => r.id === inv.income_id);
+  function unmarkInvoicePaid(data, id, removeIncome) {
+    const inv = (data.utilityInvoices || []).find((i) => i.id === id);
+    if (!inv) throw new LedgerError("That invoice no longer exists.");
+    const out = setInvoice(data, id, () => ({ status: "sent", paid_date: "" }));
+    if (removeIncome && inv.income_id) { out.income = (data.income || []).filter((r) => r.id !== inv.income_id); out.utilityInvoices = out.utilityInvoices.map((i) => (i.id === id ? { ...i, income_id: "" } : i)); }
+    return out;
+  }
+  function voidInvoice(data, id, removeIncome) {
+    const inv = (data.utilityInvoices || []).find((i) => i.id === id);
+    if (!inv) throw new LedgerError("That invoice no longer exists.");
+    const out = setInvoice(data, id, () => ({ status: "void", paid_date: "" }));
+    if (removeIncome && inv.income_id) { out.income = (data.income || []).filter((r) => r.id !== inv.income_id); out.utilityInvoices = out.utilityInvoices.map((i) => (i.id === id ? { ...i, income_id: "" } : i)); }
+    return out;
+  }
+
+  /* Gentle reminder: a month that has ended, billing turned on for the property, utility bills recorded, but no invoice yet. */
+  function utilityReminders(data, todayIso, lookback) {
+    todayIso = todayIso || localISODate();
+    let y = Number(todayIso.slice(0, 4)), m = Number(todayIso.slice(5, 7));
+    const months = [];
+    for (let i = 0; i < (lookback || 2); i++) { m -= 1; if (m < 1) { m = 12; y -= 1; } months.push(`${String(y).padStart(4, "0")}-${pad2(m)}`); }
+    const out = [];
+    for (const p of data.properties || []) {
+      if (!utilitySettings(p).enabled) continue;
+      for (const month of months) {
+        if (liveInvoice(data, p.name, month)) continue;
+        const bills = utilityBills(data, p.name, month).filter((b) => b.defaultInclude);
+        if (!bills.length) continue;
+        out.push({ property: p.name, month, label: `${monthName(month)} utility invoice not created`, bills: bills.length,
+          total: r2(bills.reduce((s, b) => s + b.amount, 0)) });
+      }
+    }
+    return out.sort((a, b) => cmp(b.month, a.month) || cmp(a.property, b.property));
+  }
+  // Receipt files of the expenses on an invoice (for the optional ZIP).
+  function invoiceReceiptPaths(data, inv) {
+    const ids = new Set(inv.items.map((i) => i.id));
+    const paths = [];
+    for (const e of data.expenses || []) if (ids.has(e.id)) for (const a of e.attachments || []) if (a.path && !paths.includes(a.path)) paths.push(a.path);
+    return paths;
+  }
+  const invoiceFileName = (inv) => `Utility-invoice-${inv.number}`.replace(/[^A-Za-z0-9._-]+/g, "-");
+
+  /* -- invoice PDF (one page, Helvetica; text metrics in 1/1000 em) */
+  const HELV = [278,278,355,556,556,889,667,191,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,278,278,584,584,584,556,
+    1015,667,667,722,722,667,611,778,722,278,500,667,556,833,722,778,667,778,722,667,611,722,667,944,667,667,611,278,278,278,469,556,
+    333,556,556,500,556,556,278,556,556,222,222,500,222,833,556,556,556,556,333,500,278,556,500,722,500,500,500,334,260,334,584];
+  const HELV_B = [278,333,474,556,556,889,722,238,333,333,389,584,278,333,278,278,556,556,556,556,556,556,556,556,556,556,333,333,584,584,584,611,
+    975,722,722,722,722,667,611,778,722,278,556,722,611,833,722,778,667,778,722,667,611,722,667,944,667,667,611,333,278,333,584,556,
+    333,556,611,556,611,556,333,611,611,278,278,556,278,889,611,611,611,611,389,556,333,611,556,778,556,556,500,389,280,389,584];
+  function pdfSafe(s) {
+    return String(s == null ? "" : s).replace(/[\u2013\u2014\u2212]/g, "-").replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"')
+      .replace(/\u2022/g, "-").replace(/\u2026/g, "...").replace(/[\r\n\t]+/g, " ").replace(/[^\x20-\x7e\u00a0-\u00ff]/g, "?");
+  }
+  function textWidth(s, size, bold) {
+    const tab = bold ? HELV_B : HELV;
+    let w = 0;
+    for (const ch of pdfSafe(s)) { const c = ch.charCodeAt(0); w += c >= 32 && c <= 126 ? tab[c - 32] : 556; }
+    return (w * size) / 1000;
+  }
+  function fitText(s, size, bold, maxW) {
+    s = pdfSafe(s);
+    if (textWidth(s, size, bold) <= maxW) return s;
+    while (s.length > 1 && textWidth(`${s}...`, size, bold) > maxW) s = s.slice(0, -1);
+    return `${s.trimEnd()}...`;
+  }
+  function wrapText(s, size, bold, maxW) {
+    const lines = [];
+    for (const para of String(s == null ? "" : s).split(/\r?\n/)) {
+      let cur = "";
+      for (const word of pdfSafe(para).split(" ")) {
+        const t = cur ? `${cur} ${word}` : word;
+        if (cur && textWidth(t, size, bold) > maxW) { lines.push(cur); cur = word; } else cur = t;
+      }
+      lines.push(cur);
+    }
+    return lines;
+  }
+  const typeListLabel = (types) => {
+    const l = UTILITY_TYPES.filter((t) => types.includes(t)).map((t) => UTILITY_TYPE_LABEL[t].toLowerCase());
+    if (!l.length) return "Utilities";
+    const s = l.length === 1 ? l[0] : `${l.slice(0, -1).join(", ")} & ${l[l.length - 1]}`;
+    return s[0].toUpperCase() + s.slice(1);
+  };
+  // "Electric, gas & water": the property's included types plus any type the user ticked by hand.
+  function invoiceSubtotalLabel(inv) {
+    const types = new Set(inv.included_types || DEFAULT_UTILITY_INCLUDED);
+    inv.items.forEach((i) => utilityTypeParts(i.type).forEach((t) => types.add(t)));
+    return typeListLabel([...types]);
+  }
+  const dateLabel = (iso) => `${MONTHS_FULL[Number(iso.slice(5, 7)) - 1].slice(0, 3).replace(/^./, (c) => c.toUpperCase())} ${Number(iso.slice(8, 10))}, ${iso.slice(0, 4)}`;
+  function utilityInvoicePdf(inv) {
+    inv = cleanInvoice(inv);
+    const R = 562, L = 50;
+    const T = (s, size, bold, x, y) => [pdfSafe(s), size, !!bold, x, y];
+    const TR = (s, size, bold, xr, y) => [pdfSafe(s), size, !!bold, xr - textWidth(s, size, bold), y];
+    const rule = (y, w, gray, x1, x2) => ({ op: "line", x1: x1 == null ? L : x1, y1: y, x2: x2 == null ? R : x2, y2: y, w, gray: gray || 0 });
+    const header = (y) => [{ op: "rect", x: L, y: y - 6, w: R - L, h: 20, gray: 0.93 }, T("Date", 9, true, L + 6, y), T("Vendor", 9, true, 130, y),
+      T("Type", 9, true, 322, y), T("Category", 9, true, 424, y), TR("Amount", 9, true, R - 6, y)];
+    const page = [];
+    page.push(TR("INVOICE", 26, true, R, 738));
+    const meta = [["Invoice no.", inv.number], ["Invoice date", dateLabel(inv.invoice_date)], ["Due date", dateLabel(inv.due_date)], ["Billing month", monthLabel(inv.month)]];
+    meta.forEach(([a, b], i) => { page.push(T(a, 10, false, 372, 712 - i * 16)); page.push(TR(b, 10, true, R, 712 - i * 16)); });
+    page.push(T("FROM", 8, true, L, 738));
+    const from = strip(inv.landlord) ? wrapText(inv.landlord, 10, false, 280).slice(0, 5) : [""];
+    from.forEach((ln, i) => page.push(T(ln, 10, i === 0, L, 724 - i * 13)));
+    page.push(T("BILL TO", 8, true, L, 638));
+    page.push(T(inv.tenant || "Tenant", 12, true, L, 623));
+    page.push(T(`Property: ${inv.property}`, 10, false, L, 608));
+    page.push(T(`Utilities for ${monthLabel(inv.month)}`, 10, false, L, 594));
+    let y = 566;
+    page.push(...header(y));
+    y -= 22;
+    const pages = [page];
+    let cur = page;
+    for (const it of inv.items) {
+      if (y < 96) {
+        cur = []; pages.push(cur); y = 730; cur.push(...header(y)); y -= 22;
+      }
+      cur.push(T(dateLabel(it.date), 10, false, L + 6, y));
+      cur.push(T(fitText(it.vendor || "(no vendor)", 10, false, 186), 10, false, 130, y));
+      cur.push(T(utilityTypeLabel(it.type), 10, false, 322, y));
+      cur.push(T(it.category, 10, false, 424, y));
+      cur.push(TR(moneyText(it.amount), 10, false, R - 6, y));
+      cur.push(rule(y - 6, 0.4, 0.8));
+      y -= 17;
+    }
+    if (y < 215) { cur = []; pages.push(cur); y = 730; }
+    y -= 8;
+    const row = (label, val, bold, size) => { cur.push(T(label, size || 10, bold, 330, y)); cur.push(TR(val, size || 10, bold, R - 6, y)); y -= 17; };
+    row(`${invoiceSubtotalLabel(inv)} (${inv.items.length} bill${inv.items.length === 1 ? "" : "s"})`, moneyText(inv.total), false);
+    row("Monthly utility allowance", moneyText(-inv.allowance), false);
+    cur.push(rule(y + 9, 0.8, 0, 330, R)); y -= 6;
+    row("AMOUNT DUE", moneyText(inv.amount_due), true, 14);
+    y -= 2;
+    cur.push(TR(`Due by ${dateLabel(inv.due_date)}`, 10, false, R - 6, y)); y -= 14;
+    if (inv.total < inv.allowance) { cur.push(TR(`Unused allowance of ${moneyText(inv.allowance - inv.total)} does not carry over.`, 8, false, R - 6, y)); y -= 12; }
+    if (strip(inv.notes)) {
+      y -= 10;
+      cur.push(T("NOTES / PAYMENT INSTRUCTIONS", 8, true, L, y)); y -= 14;
+      for (const ln of wrapText(inv.notes, 10, false, R - L)) { if (y < 50) break; cur.push(T(ln, 10, false, L, y)); y -= 13; }
+    }
+    return buildPdf(pages);
+  }
 
   /* ---------------------------------------------------------------- recurring.json (2.0.12) */
   const RECURRING_FREQUENCIES = ["monthly", "quarterly", "annual"];
@@ -847,7 +1244,7 @@
     return { expenses, income, properties: props.properties, taxRatePercent: props.taxRatePercent,
       deposits: parseTable(t(DEPOSITS), DEPOSIT_COLS, DEPOSITS), leases: parseTable(t(LEASES), LEASE_COLS, LEASES),
       trips: parseTable(t(MILEAGE), MILEAGE_COLS, MILEAGE), taxSettings: taxSettingsFromText(t(TAX_SETTINGS)),
-      recurring: recurringFromText(t(RECURRING)), rules: rulesFromText(t(RULES)) };
+      recurring: recurringFromText(t(RECURRING)), utilityInvoices: invoicesFromText(t(UTILITY_INVOICES)), rules: rulesFromText(t(RULES)) };
   }
   function validateFile(name, text) {
     if (name === LOG) recordsFromCsvText(text);
@@ -858,6 +1255,7 @@
     else if (name === MILEAGE) parseTable(text, MILEAGE_COLS, name);
     else if (name === TAX_SETTINGS) taxSettingsFromText(text);
     else if (name === RECURRING) recurringFromText(text);
+    else if (name === UTILITY_INVOICES) invoicesFromText(text);
   }
   function unique(rows, what) {
     const seen = new Set();
@@ -895,7 +1293,8 @@
       leases: unique((data.leases || []).map(cleanLease), "leases"),
       trips: unique((data.trips || []).map(cleanTrip), "trips"),
       taxSettings: cleanTaxSettings(data.taxSettings || defaultTaxSettings()),
-      recurring: unique((data.recurring || []).map(cleanRecurring), "recurring entries") };
+      recurring: unique((data.recurring || []).map(cleanRecurring), "recurring entries"),
+      utilityInvoices: unique((data.utilityInvoices || []).map(cleanInvoice), "utility invoices") };
   }
   function textsFor(clean) {
     return {
@@ -906,6 +1305,7 @@
       [MILEAGE]: tableText(clean.trips, MILEAGE_COLS, "date"),
       [TAX_SETTINGS]: taxSettingsText(clean.taxSettings),
       [RECURRING]: recurringText(clean.recurring),
+      [UTILITY_INVOICES]: invoicesText(clean.utilityInvoices),
     };
   }
   // Learn vendor -> category choices exactly like the desktop's _commit.
@@ -1319,6 +1719,7 @@
     if (changed.length === 1 && !added.length && !removed.length) return `Edit ${changed[0]} (${host})`;
     if (added.length || removed.length || changed.length) return `Update ledger: ${added.length} added, ${changed.length} edited, ${removed.length} removed (${host})`;
     if (JSON.stringify(oldData.recurring || []) !== JSON.stringify(newData.recurring || [])) return `Update recurring entries (${host})`;
+    if (JSON.stringify(oldData.utilityInvoices || []) !== JSON.stringify(newData.utilityInvoices || [])) return `Update utility invoices (${host})`;
     return `Update ledger files (${host})`;
   }
   function receiptPathFor(date, name, id, ext) {
@@ -1342,7 +1743,7 @@
     if (purchasePrice < 0) throw new LedgerError("The purchase price can't be negative.");
     const rec = { id: String(p.id || newId()), name, purchaseDate, purchasePrice, landValue: optFloat(p.landValue) };
     PROPERTY_MONEY_FIELDS.forEach((k) => { rec[k] = optFloat(p[k]); });
-    Object.assign(rec, cleanMarket(p));
+    Object.assign(rec, cleanMarket(p), cleanUtilityFields(p), propertyExtras(p));
     return rec;
   }
 
@@ -1536,6 +1937,11 @@
       const ops = [];
       for (let item of page) {
         if (typeof item === "string") item = [item, 10, false, 50, null];
+        if (!Array.isArray(item)) {     // drawing ops (2.0.14): table rules and shaded header bands
+          if (item.op === "line") ops.push(`${item.gray || 0} G ${item.w || 0.5} w ${item.x1} ${item.y1} m ${item.x2} ${item.y2} l S 0 G`);
+          else if (item.op === "rect") ops.push(`${item.gray} g ${item.x} ${item.y} ${item.w} ${item.h} re f 0 g`);
+          continue;
+        }
         let [text, size, bold, x, yy] = item;
         if (yy == null) { yy = y; y -= size + 5; }
         ops.push(`BT /${bold ? "F2" : "F1"} ${size} Tf ${x} ${yy} Td (${pdfEscape(text)}) Tj ET`);
@@ -1783,7 +2189,7 @@
   function backupEntries(texts, receipts) {
     const entries = [];
     for (const n of SYNCED_FILES) {
-      if (texts[n] == null || (n === RECURRING && !String(texts[n]).trim())) continue;
+      if (texts[n] == null || ((n === RECURRING || n === UTILITY_INVOICES) && !String(texts[n]).trim())) continue;
       entries.push({ name: n, bytes: new TextEncoder().encode(texts[n]) });
     }
     for (const r of receipts || []) if (r && r.path && r.bytes) entries.push({ name: r.path, bytes: r.bytes });
@@ -2167,10 +2573,12 @@
       if (!this.data) throw new SyncError("The ledger isn't loaded yet.");
       const oldData = parseAll(this.texts);   // fresh copy: the caller may have changed this.data in place
       if (newData.recurring === undefined) newData = { ...newData, recurring: oldData.recurring };   // older callers keep the schedule
+      if (newData.utilityInvoices === undefined) newData = { ...newData, utilityInvoices: oldData.utilityInvoices };
       const clean = prepare(newData);
       const texts = textsFor(clean);
       // recurring.json is only created once there is something in it (older repos stay untouched)
       if (!clean.recurring.length && !this.shas[RECURRING]) delete texts[RECURRING];
+      if (!clean.utilityInvoices.length && !this.shas[UTILITY_INVOICES]) delete texts[UTILITY_INVOICES];
       let rules = learnFromSave(oldData.rules, oldData, clean);
       texts[RULES] = rulesText(rules);
       const changed = SYNCED_FILES.filter((n) => n in texts && (normText(texts[n]) !== normText(this.texts[n]) || !this.shas[n]));
@@ -2280,6 +2688,12 @@
   }
 
   const api = {
+    UTILITY_INVOICES, UTILITY_INCOME_TYPE, DEFAULT_UTILITY_ALLOWANCE, DEFAULT_INVOICE_DUE_DAYS, UTILITY_TYPES, UTILITY_TYPE_LABEL, DEFAULT_UTILITY_INCLUDED,
+    UTILITY_BILL_TYPES, UTILITY_STATUSES, UTILITY_STATUS_LABEL, utilityTypeLabel, utilityTypeParts, utilityCategories, utilitySettings, classifyUtilityBill,
+    utilityIncludedByDefault, utilityBills, utilityDefaultIds, utilityTotals, monthLabel, monthName, addDaysISO, propertyInitials, utilityInvoiceNumber,
+    activeLease, utilityTenant, cleanInvoice, invoicesFromText, invoicesText, liveInvoice, generateUtilityInvoice, markInvoiceSent, markInvoicePaid,
+    unmarkInvoicePaid, voidInvoice, invoiceHasIncome, utilityReminders, invoiceReceiptPaths, invoiceFileName, utilityInvoicePdf, invoiceSubtotalLabel,
+    textWidth, utilityVendorKey, cleanUtilityFields,
     EXPENSE_CATEGORIES, INCOME_TYPES, HEADERS, SYNCED_FILES, LOG, PROPS, RULES, DEPOSITS, LEASES, MILEAGE, TAX_SETTINGS, RECURRING,
     RECURRING_FREQUENCIES, FREQUENCY_LABEL, daysInMonth, clampedDate, cleanRecurring, recurringFromText, recurringText, recurringDates,
     recurringTxId, nextDueDate, dueRecurring, dueTotals, postRecurring, skipRecurring, recurringFromTransaction,

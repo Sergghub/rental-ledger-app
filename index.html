@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="rl-version" content="2.0.13">
+<meta name="rl-version" content="2.0.14">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://api.github.com https://cdn.jsdelivr.net data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'self' blob:; object-src 'self' blob:">
 <meta name="referrer" content="no-referrer">
@@ -232,6 +232,25 @@
     .rec-item .rec-actions { flex-basis: 100%; justify-content: flex-end; }
     .rec-item .s { white-space: normal; }
   }
+  /* utility invoices (2.0.14) */
+  .ut-bills { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+  .ut-bill { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  .ut-bill:last-child { border-bottom: 0; }
+  .ut-bill.off .ut-bill-main, .ut-bill.off .amt { opacity: .6; }
+  .ut-chk { display: flex; gap: 10px; align-items: center; min-width: 0; }
+  .ut-chk input { width: 22px; height: 22px; flex: none; }
+  .ut-bill-main { display: flex; flex-direction: column; min-width: 0; }
+  .ut-bill-main b { overflow-wrap: anywhere; }
+  .ut-bill .s { font-size: .8rem; color: var(--ink-soft); }
+  .ut-bill .amt { font-weight: 650; text-align: right; }
+  .ut-type { grid-column: 1 / 2; padding: 6px 8px; font: inherit; font-size: .85rem; border-radius: 8px; border: 1px solid var(--line); background: var(--card, #fff); color: inherit; justify-self: start; width: auto; }
+  .ut-totals { margin: 12px 0; }
+  .ut-h { margin: 22px 2px 0; font-size: 1.05rem; }
+  .ut-types { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+  .pill-mini.ut-sent { background: rgba(40,100,200,.15); color: #1f4f9c; }
+  .pill-mini.ut-paid { background: rgba(30,122,78,.18); color: #17613c; }
+  .pill-mini.ut-void { text-decoration: line-through; }
+  @media (min-width: 640px) { .ut-bill { grid-template-columns: 1fr 150px 90px; } .ut-type { grid-column: auto; justify-self: stretch; width: 100%; } }
   .recur-opts { border-left: 3px solid var(--line); padding-left: 12px; margin-top: 4px; }
   .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid currentColor; border-right-color: transparent; border-radius: 99px; animation: spin .8s linear infinite; vertical-align: -2px; }
   @keyframes spin { to { transform: rotate(360deg); } }
@@ -304,7 +323,7 @@
 <div id="sheet-root"></div>
 <div id="receipt-viewer-root"></div>
 <div id="toast-root"></div>
-<script src="core.js?v=2.0.13"></script>
-<script src="app.js?v=2.0.13"></script>
+<script src="core.js?v=2.0.14"></script>
+<script src="app.js?v=2.0.14"></script>
 </body>
 </html>
