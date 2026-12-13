@@ -30,8 +30,9 @@
   const TAX_SETTINGS = "tax_settings.json";
   const RECURRING = "recurring.json";
   const UTILITY_INVOICES = "utility_invoices.json";
+  const RENTERS = "renters.json";
   // Same order as the desktop: the log goes last.
-  const SYNCED_FILES = [PROPS, TAX_SETTINGS, LEASES, DEPOSITS, MILEAGE, RECURRING, UTILITY_INVOICES, RULES, LOG];
+  const SYNCED_FILES = [PROPS, TAX_SETTINGS, RENTERS, LEASES, DEPOSITS, MILEAGE, RECURRING, UTILITY_INVOICES, RULES, LOG];
 
   const DEPOSIT_STATUSES = ["held", "refunded", "partially kept", "kept"];
   const DEPOSIT_COLS = [
@@ -45,6 +46,16 @@
     ["Start", "start", "date"], ["End", "end", "odate"], ["Monthly rent", "rent", "money"],
     ["Due day", "dueDay", "int"], ["Deposit ID", "depositId", "str"], ["Notes", "notes", "str"],
   ];
+  // Optional 10th column (2.0.16): the renter IDs on the lease, primary renter first, separated by ";". Only written when at
+  // least one lease has renters, so files from older versions load and save byte-for-byte unchanged.
+  const LEASE_RENTER_COL = ["Renter IDs", "renterIds", "ids"];
+  const LEASE_COLS_V2016 = [...LEASE_COLS, LEASE_RENTER_COL];
+  const leaseCols = (rows) => ((rows || []).some((r) => r.renterIds && r.renterIds.length) ? LEASE_COLS_V2016 : LEASE_COLS);
+  const splitIds = (v) => {
+    const out = [];
+    for (const x of (Array.isArray(v) ? v : String(v == null ? "" : v).split(";"))) { const t = strip(x == null ? "" : x); if (t && !out.includes(t)) out.push(t); }
+    return out;
+  };
   const MILEAGE_COLS = [
     ["ID", "id", "id"], ["Date", "date", "date"], ["Property", "property", "str"],
     ["Purpose", "purpose", "str"], ["From", "from", "str"], ["To", "to", "str"],
@@ -451,12 +462,14 @@
       return Math.trunc(n);
     }
     if (kind === "bool") return ["yes", "y", "true", "1", "x"].includes(raw.toLowerCase());
+    if (kind === "ids") return splitIds(raw);
     return raw;
   }
   function fmtCell(kind, v) {
     if (kind === "money" || kind === "omoney") return v === "" || v === null || v === undefined ? "" : fmt2(v);
     if (kind === "bool") return v ? "yes" : "no";
     if (kind === "int") return String(Math.trunc(Number(v || 0)));
+    if (kind === "ids") return splitIds(v).join(";");
     return oneLine(v == null ? "" : v);
   }
   function parseTable(text, cols, name) {
@@ -522,7 +535,7 @@
     if (!(due >= 1 && due <= 31)) throw new LedgerError("The rent due day must be between 1 and 31.");
     if (!strip(l.property)) throw new LedgerError("A lease needs a property.");
     return { id: String(l.id || newId()), property: strip(l.property), tenants: strip(l.tenants), start, end: end || "",
-      rent, dueDay: due, depositId: String(l.depositId || ""), notes: strip(l.notes) };
+      rent, dueDay: due, depositId: String(l.depositId || ""), notes: strip(l.notes), renterIds: splitIds(l.renterIds) };
   }
   function cleanTrip(t) {
     const date = normalizeDate(t.date);
@@ -712,6 +725,87 @@
     for (let i = 2; i < 1000; i++) if (!used.has(`${base}-${i}`)) return `${base}-${i}`;
     return `${base}-${newId().slice(0, 4)}`;
   }
+  /* ---------------------------------------------------------------- renters & leases (2.0.16)
+     renters.json is the renter directory. A lease lists its renters by ID in the optional "Renter IDs" column of
+     leases.csv (primary first); the free-text Tenants column is kept filled from them for older clients. */
+  const capText = (v, n) => (typeof v === "string" ? strip(v) : "").slice(0, n);
+  function cleanRenter(r) {
+    if (!r || typeof r !== "object" || Array.isArray(r)) throw new LedgerError("A renter needs a name.");
+    const name = capText(r.name, 200);
+    if (!name) throw new LedgerError("A renter needs a name.");
+    return { id: String(r.id || newId()), name, email: capText(r.email, 200), phone: capText(r.phone, 60),
+      address: capText(r.address, 600), notes: capText(r.notes, 2000) };
+  }
+  function rentersFromText(text) {
+    if (!strip(text)) return [];
+    let d;
+    try { d = JSON.parse(text); } catch (e) { throw new LedgerError(`${RENTERS} is not valid JSON.`); }
+    const list = Array.isArray(d) ? d : (d && typeof d === "object" && Array.isArray(d.renters) ? d.renters : []);
+    const out = [], seen = new Set();
+    for (const raw of list) {      // a hand-edited bad row is skipped rather than blocking the whole ledger
+      let r;
+      try { r = cleanRenter(raw); } catch (e) { continue; }
+      if (seen.has(r.id)) continue;
+      seen.add(r.id); out.push(r);
+    }
+    return out;
+  }
+  function rentersText(list) {
+    return pyDumps({ version: 1, renters: (list || []).map(cleanRenter) }) + "\n";
+  }
+  // "Jane Doe", "Jane Doe & John Doe", "A, B & C"
+  function joinNames(names) {
+    names = (names || []).filter(Boolean);
+    return names.length <= 2 ? names.join(" & ") : names.slice(0, -1).join(", ") + " & " + names[names.length - 1];
+  }
+  // The renters on a lease, in the lease's order (primary first). IDs that aren't in the directory are skipped.
+  function leaseRenters(lease, renters) {
+    const by = new Map((renters || []).map((r) => [r.id, r]));
+    return ((lease && lease.renterIds) || []).map((i) => by.get(i)).filter(Boolean);
+  }
+  const leaseNames = (lease, renters) => { const f = leaseRenters(lease, renters); return f.length ? joinNames(f.map((r) => r.name)) : (lease.tenants || ""); };
+  // Keep the free-text Tenants column filled from the linked renters (for older clients and the rent roll).
+  const syncLeaseTenants = (leases, renters) => leases.map((l) => { const f = leaseRenters(l, renters); return f.length ? { ...l, tenants: joinNames(f.map((r) => r.name)) } : l; });
+  const LEASE_STATUS_LABEL = { active: "Active", upcoming: "Upcoming", ended: "Ended" };
+  const LEASE_ENDING_DAYS = 60;
+  function leaseStatus(lease, todayIso) {
+    if (lease.start > todayIso) return "upcoming";
+    if (lease.end && lease.end < todayIso) return "ended";
+    return "active";
+  }
+  const daysBetween = (a, b) => Math.round((Date.UTC(Number(b.slice(0, 4)), Number(b.slice(5, 7)) - 1, Number(b.slice(8, 10))) - Date.UTC(Number(a.slice(0, 4)), Number(a.slice(5, 7)) - 1, Number(a.slice(8, 10)))) / 86400000);
+  // Leases for the Leases view: active first, then upcoming, then ended.
+  function leaseRows(data, todayIso) {
+    const order = { active: 0, upcoming: 1, ended: 2 };
+    return (data.leases || []).map((lease) => {
+      const status = leaseStatus(lease, todayIso), renters = leaseRenters(lease, data.renters);
+      return { lease, status, renters, names: leaseNames(lease, data.renters), linked: renters.length > 0,
+        daysLeft: status === "active" && lease.end ? daysBetween(todayIso, lease.end) : null };
+    }).sort((a, b) => order[a.status] - order[b.status] || cmp(a.lease.property, b.lease.property) || cmp(b.lease.start, a.lease.start) || cmp(a.lease.id, b.lease.id));
+  }
+  // Active leases that end within `days` days (default 60), soonest first.
+  function leasesEndingSoon(data, todayIso, days) {
+    const lim = days == null ? LEASE_ENDING_DAYS : days;
+    return leaseRows(data, todayIso).filter((r) => r.daysLeft != null && r.daysLeft <= lim)
+      .sort((a, b) => a.daysLeft - b.daysLeft || cmp(a.lease.property, b.lease.property));
+  }
+  const leasesForRenter = (data, id) => (data.leases || []).filter((l) => (l.renterIds || []).includes(id));
+  // Remove a renter and unlink them from every lease. A lease keeps its Tenants text if no renter is left on it.
+  function deleteRenter(data, id) {
+    const renters = (data.renters || []).filter((r) => r.id !== id);
+    const leases = syncLeaseTenants((data.leases || []).map((l) => ((l.renterIds || []).includes(id) ? { ...l, renterIds: l.renterIds.filter((x) => x !== id) } : l)), renters);
+    return { ...data, renters, leases };
+  }
+  function cleanBillTo(v) {
+    const out = [];
+    for (const x of Array.isArray(v) ? v : []) {
+      if (!x || typeof x !== "object") continue;
+      const name = capText(x.name, 200);
+      if (name) out.push({ name, email: capText(x.email, 200), phone: capText(x.phone, 60), address: capText(x.address, 600) });
+    }
+    return out.slice(0, 6);
+  }
+
   // The lease in force for that property during the month (latest start wins if two overlap).
   function activeLease(data, propertyName, month) {
     const first = `${month}-01`, last = `${month}-${pad2(daysInMonth(Number(month.slice(0, 4)), Number(month.slice(5, 7))))}`;
@@ -719,7 +813,17 @@
     hits.sort((a, b) => cmp(b.start, a.start));
     return hits[0] || null;
   }
-  const utilityTenant = (data, propertyName, month) => { const l = activeLease(data, propertyName, month); return l ? l.tenants : ""; };
+  // Who an invoice is addressed to: every renter on the active lease (primary first, with contact details), or the lease's
+  // free-text Tenants when no renters are linked.
+  function utilityBillTo(data, propertyName, month) {
+    const lease = activeLease(data, propertyName, month);
+    if (!lease) return { tenant: "", bill_to: [], lease: null, linked: false };
+    const found = leaseRenters(lease, data.renters);
+    if (found.length) return { tenant: joinNames(found.map((r) => r.name)), lease, linked: true,
+      bill_to: found.map((r) => ({ name: r.name, email: r.email, phone: r.phone, address: r.address })) };
+    return { tenant: lease.tenants || "", bill_to: [], lease, linked: false };
+  }
+  const utilityTenant = (data, propertyName, month) => utilityBillTo(data, propertyName, month).tenant;
 
   function cleanInvoiceItem(i) {
     const date = normalizeDate(i && i.date);
@@ -742,11 +846,14 @@
     const invoiceDate = normalizeDate(r.invoice_date);
     if (!invoiceDate) throw new LedgerError("An invoice needs an invoice date.");
     const included = Array.isArray(r.included_types) ? UTILITY_TYPES.filter((t) => r.included_types.includes(t)) : [...DEFAULT_UTILITY_INCLUDED];
-    return { id: String(r.id || newId()), number: strip(r.number) || utilityInvoiceNumber(property, month, []), property, tenant: strip(r.tenant), month,
+    const out = { id: String(r.id || newId()), number: strip(r.number) || utilityInvoiceNumber(property, month, []), property, tenant: strip(r.tenant), month,
       items, included_types: included, total, allowance, amount_due: r2(Math.max(0, total - allowance)),
       invoice_date: invoiceDate, due_date: normalizeDate(r.due_date) || addDaysISO(invoiceDate, DEFAULT_INVOICE_DUE_DAYS),
       notes: strip(r.notes), landlord: strip(r.landlord).slice(0, 600), status,
       paid_date: status === "paid" ? (normalizeDate(r.paid_date) || "") : "", income_id: String(r.income_id || "") };
+    const billTo = cleanBillTo(r.bill_to);
+    if (billTo.length) out.bill_to = billTo;       // only when renters were linked: older invoices stay byte-identical
+    return out;
   }
   function invoicesFromText(text) {
     if (!strip(text)) return [];
@@ -811,6 +918,7 @@
     const inv = cleanInvoice({
       id: old ? old.id : newId(), number: old ? old.number : utilityInvoiceNumber(o.property, o.month, others),
       property: o.property, tenant: o.tenant, month: o.month,
+      bill_to: o.billTo !== undefined ? o.billTo : utilityBillTo(data, o.property, o.month).bill_to,
       items: chosen,
       included_types: st.includedTypes, allowance, invoice_date: invoiceDate, due_date: dueDate, notes: o.notes,
       landlord: o.landlord !== undefined ? o.landlord : ((data.taxSettings && data.taxSettings.landlord) || ""),
@@ -1006,9 +1114,17 @@
     from.forEach((ln, i) => page.push(T(ln, 10, i === 0, L, 724 - i * 13)));
     page.push(T("BILL TO", 8, true, L, 638));
     page.push(T(inv.tenant || "Tenant", 12, true, L, 623));
-    page.push(T(`Property: ${inv.property}`, 10, false, L, 608));
-    page.push(T(`Utilities for ${monthLabel(inv.month)}`, 10, false, L, 594));
-    let y = 566;
+    // each renter's email and phone, then the mailing address (once if they share it)
+    const bt = inv.bill_to || [], multi = bt.length > 1, billLines = [];
+    for (const r of bt) { const c = [r.email, r.phone].filter(Boolean).join(", "); if (c) billLines.push(multi ? `${r.name}: ${c}` : c); }
+    const addrs = [...new Set(bt.map((r) => strip(r.address).replace(/\s*\n\s*/g, "\n")).filter(Boolean))];
+    if (addrs.length === 1) billLines.push(...addrs[0].split("\n"));
+    else if (addrs.length > 1) bt.filter((r) => strip(r.address)).forEach((r) => billLines.push(`${r.name}: ${strip(r.address).replace(/\s*\n\s*/g, ", ")}`));
+    let by = 623;
+    wrapText(billLines.join("\n"), 10, false, 500).slice(0, 8).forEach((ln) => { by -= 14; page.push(T(ln, 10, false, L, by)); });
+    by -= 14; page.push(T(`Property: ${inv.property}`, 10, false, L, by));
+    by -= 14; page.push(T(`Utilities for ${monthLabel(inv.month)}`, 10, false, L, by));
+    let y = by - 28;
     page.push(...header(y));
     y -= 22;
     const pages = [page];
@@ -1413,7 +1529,7 @@
     const { expenses, income } = recordsFromCsvText(t(LOG));
     const props = propertiesFromText(t(PROPS));
     return { expenses, income, properties: props.properties, taxRatePercent: props.taxRatePercent,
-      deposits: parseTable(t(DEPOSITS), DEPOSIT_COLS, DEPOSITS), leases: parseTable(t(LEASES), LEASE_COLS, LEASES),
+      deposits: parseTable(t(DEPOSITS), DEPOSIT_COLS, DEPOSITS), leases: parseTable(t(LEASES), LEASE_COLS_V2016, LEASES), renters: rentersFromText(t(RENTERS)),
       trips: parseTable(t(MILEAGE), MILEAGE_COLS, MILEAGE), taxSettings: taxSettingsFromText(t(TAX_SETTINGS)),
       recurring: recurringFromText(t(RECURRING)), utilityInvoices: invoicesFromText(t(UTILITY_INVOICES)), utilitySplits: splitsFromText(t(UTILITY_INVOICES)), rules: rulesFromText(t(RULES)) };
   }
@@ -1422,7 +1538,8 @@
     else if (name === PROPS) propertiesFromText(text);
     else if (name === RULES) rulesFromText(text);
     else if (name === DEPOSITS) parseTable(text, DEPOSIT_COLS, name);
-    else if (name === LEASES) parseTable(text, LEASE_COLS, name);
+    else if (name === LEASES) parseTable(text, LEASE_COLS_V2016, name);
+    else if (name === RENTERS) rentersFromText(text);
     else if (name === MILEAGE) parseTable(text, MILEAGE_COLS, name);
     else if (name === TAX_SETTINGS) taxSettingsFromText(text);
     else if (name === RECURRING) recurringFromText(text);
@@ -1459,9 +1576,11 @@
       }
     }
     const props = propertiesFromText(JSON.stringify({ properties: data.properties || [], taxRatePercent: data.taxRatePercent ?? DEFAULT_TAX_RATE }));
+    const renters = unique((data.renters || []).map(cleanRenter), "renters");
     return { expenses, income, properties: props.properties, taxRatePercent: props.taxRatePercent,
       deposits: unique((data.deposits || []).map(cleanDeposit), "deposits"),
-      leases: unique((data.leases || []).map(cleanLease), "leases"),
+      renters,
+      leases: syncLeaseTenants(unique((data.leases || []).map(cleanLease), "leases"), renters),
       trips: unique((data.trips || []).map(cleanTrip), "trips"),
       taxSettings: cleanTaxSettings(data.taxSettings || defaultTaxSettings()),
       recurring: unique((data.recurring || []).map(cleanRecurring), "recurring entries"),
@@ -1473,7 +1592,8 @@
       [LOG]: csvText(clean.expenses, clean.income),
       [PROPS]: propertiesText(clean.properties, clean.taxRatePercent),
       [DEPOSITS]: tableText(clean.deposits, DEPOSIT_COLS, "received"),
-      [LEASES]: tableText(clean.leases, LEASE_COLS, "start"),
+      [LEASES]: tableText(clean.leases, leaseCols(clean.leases), "start"),
+      [RENTERS]: rentersText(clean.renters),
       [MILEAGE]: tableText(clean.trips, MILEAGE_COLS, "date"),
       [TAX_SETTINGS]: taxSettingsText(clean.taxSettings),
       [RECURRING]: recurringText(clean.recurring),
@@ -2361,7 +2481,7 @@
   function backupEntries(texts, receipts) {
     const entries = [];
     for (const n of SYNCED_FILES) {
-      if (texts[n] == null || ((n === RECURRING || n === UTILITY_INVOICES) && !String(texts[n]).trim())) continue;
+      if (texts[n] == null || ((n === RECURRING || n === UTILITY_INVOICES || n === RENTERS) && !String(texts[n]).trim())) continue;
       entries.push({ name: n, bytes: new TextEncoder().encode(texts[n]) });
     }
     for (const r of receipts || []) if (r && r.path && r.bytes) entries.push({ name: r.path, bytes: r.bytes });
@@ -2747,11 +2867,13 @@
       if (newData.recurring === undefined) newData = { ...newData, recurring: oldData.recurring };   // older callers keep the schedule
       if (newData.utilityInvoices === undefined) newData = { ...newData, utilityInvoices: oldData.utilityInvoices };
       if (newData.utilitySplits === undefined) newData = { ...newData, utilitySplits: oldData.utilitySplits };
+      if (newData.renters === undefined) newData = { ...newData, renters: oldData.renters };
       const clean = prepare(newData);
       const texts = textsFor(clean);
       // recurring.json is only created once there is something in it (older repos stay untouched)
       if (!clean.recurring.length && !this.shas[RECURRING]) delete texts[RECURRING];
       if (!clean.utilityInvoices.length && !Object.keys(clean.utilitySplits).length && !this.shas[UTILITY_INVOICES]) delete texts[UTILITY_INVOICES];
+      if (!clean.renters.length && !this.shas[RENTERS]) delete texts[RENTERS];       // renters.json is only created with the first renter
       let rules = learnFromSave(oldData.rules, oldData, clean);
       texts[RULES] = rulesText(rules);
       const changed = SYNCED_FILES.filter((n) => n in texts && (normText(texts[n]) !== normText(this.texts[n]) || !this.shas[n]));
@@ -2864,7 +2986,7 @@
     UTILITY_INVOICES, UTILITY_INCOME_TYPE, DEFAULT_UTILITY_ALLOWANCE, DEFAULT_INVOICE_DUE_DAYS, UTILITY_TYPES, UTILITY_TYPE_LABEL, DEFAULT_UTILITY_INCLUDED,
     UTILITY_BILL_TYPES, UTILITY_STATUSES, UTILITY_STATUS_LABEL, utilityTypeLabel, utilityTypeParts, utilityCategories, utilitySettings, classifyUtilityBill,
     utilityIncludedByDefault, utilityBills, utilityDefaultIds, utilityTotals, monthLabel, monthName, addDaysISO, propertyInitials, utilityInvoiceNumber,
-    activeLease, utilityTenant, cleanInvoice, invoicesFromText, invoicesText, liveInvoice, generateUtilityInvoice, markInvoiceSent, markInvoicePaid,
+    activeLease, utilityTenant, utilityBillTo, RENTERS, cleanRenter, rentersFromText, rentersText, joinNames, leaseRenters, leaseNames, syncLeaseTenants, LEASE_STATUS_LABEL, LEASE_ENDING_DAYS, leaseStatus, leaseRows, leasesEndingSoon, leasesForRenter, deleteRenter, cleanBillTo, LEASE_COLS_V2016, leaseCols, splitIds, daysBetween, cleanInvoice, invoicesFromText, invoicesText, liveInvoice, generateUtilityInvoice, markInvoiceSent, markInvoicePaid,
     unmarkInvoicePaid, voidInvoice, invoiceHasIncome, utilityReminders, invoiceReceiptPaths, invoiceFileName, utilityInvoicePdf, invoiceSubtotalLabel,
     textWidth, utilityVendorKey, cleanUtilityFields,
     SPLIT_PARTS, partKey, isSplittable, cleanSplits, splitsFromText, checkSplit, balanceSplit, parseUtilitySummary, splitFromSummary, fitSplitToBill,

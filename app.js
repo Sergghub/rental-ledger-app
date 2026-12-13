@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.15";
+  const APP_VERSION = "2.0.16";
   const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
@@ -15,11 +15,11 @@
   const $ = (id) => document.getElementById(id);
   const val = (id) => (($(id) || {}).value || "").trim();
   const isWide = () => window.matchMedia("(min-width: 900px)").matches;
-  const MORE_TABS = new Set(["mileage", "deposits", "recurring", "utilities", "checks", "settings", "properties", "scan", "export"]);
+  const MORE_TABS = new Set(["renters", "leases", "mileage", "deposits", "recurring", "utilities", "checks", "settings", "properties", "scan", "export"]);
   const DESKTOP_NAV = [
     ["home", "🏠", "Home"], ["activity", "🧾", "Activity"], ["add", "+", "Add"], ["rent", "🗓️", "Rent roll"],
     ["---", "", "Records"],
-    ["properties", "🏘️", "Properties"], ["recurring", "🔁", "Recurring"], ["utilities", "🧾", "Utility invoices"], ["deposits", "🔐", "Deposits"], ["mileage", "🚗", "Mileage & office"],
+    ["properties", "🏘️", "Properties"], ["renters", "👥", "Renters"], ["leases", "📄", "Leases"], ["recurring", "🔁", "Recurring"], ["utilities", "🧾", "Utility invoices"], ["deposits", "🔐", "Deposits"], ["mileage", "🚗", "Mileage & office"],
     ["scan", "📷", "Scan receipts"], ["checks", "✅", "Data checks"],
     ["---2", "", "Files"],
     ["export", "📦", "Export & tax"], ["settings", "⚙️", "Settings"],
@@ -453,6 +453,7 @@
       ${n ? `<button class="banner" style="width:100%;text-align:left;border:none;font:inherit;color:inherit" data-action="goto" data-tab="checks">⚠️ <b>${n} thing${n === 1 ? "" : "s"} to check</b> — possible duplicates, missing property, or deposits recorded as income. Tap to review.</button>` : ""}
       ${dueBannerHTML(false)}
       ${utilityBannerHTML(3)}
+      ${leaseEndingBannerHTML(3, true)}
       ${missingPropsBanner()}
       <div class="kpis">
         ${(() => { const h = incomeHelp(p); return kpiTileHTML("income", "Income", fmt.format(p.totalIncome), "pos", h.title, h.body, h.fact); })()}
@@ -803,6 +804,8 @@
     return `<div class="list" style="margin-top:12px">
       ${itemTab("properties", "🏘️", "Properties", "Purchase details, depreciation and mortgage")}
       ${itemTab("mileage", "🚗", "Mileage &amp; home office", "Trips, IRS rates and the home-office deduction")}
+      ${itemTab("renters", "👥", "Renters", "Names, emails, phones and mailing addresses")}
+      ${itemTab("leases", "📄", "Leases", "Dates, renters and rent; ending-soon reminders")}
       ${itemTab("recurring", "🔁", `Recurring${dueItems().length ? ` <span class="badge">${dueItems().length}</span>` : ""}`, "Rent, HOA, mortgage, insurance and other repeats")}
       ${itemTab("utilities", "🧾", "Utility invoices", "Monthly electric, gas &amp; water bills over the allowance")}
       ${itemTab("deposits", "🔐", "Security deposits", "Held, refunded or kept")}
@@ -1475,14 +1478,144 @@
     });
   }
   const propField = { key: "property", label: "Property", type: "select", options: () => [["", "— No property —"], ...props().map((p) => [p, p])] };
+  /* ---- renters and leases (2.0.16) ---- */
+  const rContact = (r) => [r.email, r.phone].filter(Boolean).join(" · ");
+  const renterRows = () => [...(S.data.renters || [])].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || (a.id < b.id ? -1 : 1));
+  function leaseEndingBannerHTML(limit, withLink) {
+    return RL.leasesEndingSoon(S.data, today()).filter((r) => !S.prop || r.lease.property === S.prop).slice(0, limit || 3).map((r) => `<div class="banner rec-banner" data-testid="lease-banner">
+      <div class="rec-banner-text">📄 <b>Lease ending ${r.daysLeft === 0 ? "today" : `in ${r.daysLeft} day${r.daysLeft === 1 ? "" : "s"}`}</b> · ${esc(r.names || "Tenant")} · ${esc(r.lease.property)} · ends ${esc(niceDate(r.lease.end))}</div>
+      ${withLink ? `<div class="rec-banner-actions"><button class="btn small secondary" data-action="goto" data-tab="leases">View leases</button></div>` : ""}</div>`).join("");
+  }
+  function rentersView() {
+    const rows = renterRows();
+    return `${back()}
+      <button class="btn" data-action="new-renter" data-testid="new-renter">+ Add renter</button>
+      ${rows.length ? `<div class="list" style="margin-top:12px" data-testid="renter-list">${rows.map((r) => {
+        const ls = RL.leasesForRenter(S.data, r.id);
+        return `<button class="item" data-action="edit-renter" data-id="${esc(r.id)}" data-testid="renter-row"><div class="main"><div class="t">${esc(r.name)}</div>
+          <div class="s">${esc([rContact(r), ls.length ? `${ls.length} lease${ls.length === 1 ? "" : "s"}` : "no lease yet"].filter(Boolean).join(" · "))}</div></div><span class="muted">›</span></button>`;
+      }).join("")}</div>` : `<p class="center muted">No renters yet. Add the people on your leases once; pick them on a lease and their details fill in on utility invoices.</p>`}`;
+  }
+  function renterLeasesHTML(id) {
+    const ls = RL.leasesForRenter(S.data, id);
+    if (!ls.length) return "";
+    return `<p class="muted" data-testid="renter-leases">On ${ls.length} lease${ls.length === 1 ? "" : "s"}: ${esc(ls.map((l) => `${l.property} (${l.start} → ${l.end || "month-to-month"})`).join("; "))}</p>`;
+  }
+  function renterForm(rec) {
+    const r = rec || { name: "", email: "", phone: "", address: "", notes: "" };
+    openSheet({
+      title: rec ? "Edit renter" : "New renter",
+      body: () => `<label class="f">Name<input id="rn-name" autocomplete="off" value="${esc(r.name)}" placeholder="Jane Doe"></label>
+        <label class="f">Email<input id="rn-email" type="email" autocomplete="off" value="${esc(r.email)}" placeholder="jane@example.com"></label>
+        <label class="f">Phone<input id="rn-phone" type="tel" autocomplete="off" value="${esc(r.phone)}" placeholder="(555) 555-0100"></label>
+        <label class="f">Mailing address<textarea id="rn-address" rows="3" placeholder="Street&#10;City, ST ZIP">${esc(r.address)}</textarea></label>
+        <label class="f">Notes<textarea id="rn-notes" rows="2">${esc(r.notes)}</textarea></label>
+        ${rec ? renterLeasesHTML(rec.id) : ""}
+        <button class="btn" data-save data-action="save-record">${rec ? "Save changes" : "Save"}</button>
+        ${rec ? `<button class="btn danger" data-action="delete-record">Delete</button>` : ""}`,
+      save: async () => {
+        const out = { ...(rec || {}), id: rec ? rec.id : RL.newId(), name: val("rn-name"), email: val("rn-email"), phone: val("rn-phone"), address: val("rn-address"), notes: val("rn-notes") };
+        try { RL.cleanRenter(out); } catch (e) { alert(e.message); return; }
+        const data = clone();
+        data.renters = rec ? data.renters.map((x) => (x.id === out.id ? out : x)) : [...(data.renters || []), out];
+        if (await commit(data, [], "Renter saved")) { closeSheet(); render(); }
+      },
+      del: () => deleteRenterFlow(rec.id),
+    });
+  }
+  async function deleteRenterFlow(id) {
+    const r = (S.data.renters || []).find((x) => x.id === id);
+    if (!r) return;
+    const ls = RL.leasesForRenter(S.data, id);
+    const msg = ls.length
+      ? `${r.name} is on ${ls.length} lease${ls.length === 1 ? "" : "s"}:\n${ls.map((l) => `• ${l.property} (${l.start} → ${l.end || "month-to-month"})`).join("\n")}\n\nDeleting removes them from ${ls.length === 1 ? "that lease" : "those leases"} (the lease and past invoices are kept). Delete this renter?`
+      : `Delete ${r.name}?`;
+    if (!confirm(msg)) return;
+    if (await commit(RL.deleteRenter(clone(), id), [], "Renter deleted")) { closeSheet(); render(); }
+  }
+  function leasesView() {
+    const rows = RL.leaseRows(S.data, today()).filter((r) => !S.prop || r.lease.property === S.prop);
+    return `${back()}${filters(true)}
+      ${leaseEndingBannerHTML(10, false)}
+      <button class="btn" data-action="new-lease" data-testid="new-lease">+ Add lease</button>
+      ${rows.length ? `<div class="list" style="margin-top:12px" data-testid="lease-list">${rows.map((r) => `<button class="item" data-action="edit-lease" data-id="${esc(r.lease.id)}" data-testid="lease-row">
+        <div class="main"><div class="t">${esc(r.names || "Tenant")} <span class="pill-mini ls-${r.status}">${RL.LEASE_STATUS_LABEL[r.status]}</span></div>
+        <div class="s">${esc([r.lease.property, `${niceDate(r.lease.start)} → ${r.lease.end ? niceDate(r.lease.end) : "month-to-month"}`, `${fmt.format(r.lease.rent)}/mo`, r.linked ? "" : "no renters linked"].filter(Boolean).join(" · "))}</div></div><span class="muted">›</span></button>`).join("")}</div>`
+        : `<p class="center muted">No leases yet. Add one to track rent and fill in invoices.</p>`}`;
+  }
+  // The lease form keeps a draft so adding/removing renters can re-draw the sheet without losing what was typed.
+  let LD = null;
+  const ldRenters = () => [...(S.data.renters || []), ...LD.created];
+  function ldSync() {
+    const d = LD, g = (id, k) => { if ($(id)) d[k] = $(id).value; };
+    g("lf-property", "property"); g("lf-start", "start"); g("lf-end", "end"); g("lf-rent", "rent"); g("lf-dueDay", "dueDay"); g("lf-depositId", "depositId"); g("lf-tenants", "tenants");
+    if ($("lf-rn-name")) d.newR = { name: $("lf-rn-name").value, email: $("lf-rn-email").value, phone: $("lf-rn-phone").value, address: $("lf-rn-address").value };
+  }
+  function ldRedraw() {
+    const sc = document.querySelector(".sheet"), top = sc ? sc.scrollTop : 0;
+    renderSheet();
+    const sc2 = document.querySelector(".sheet"); if (sc2) sc2.scrollTop = top;
+  }
+  function leaseFormBody() {
+    const d = LD, all = ldRenters(), by = new Map(all.map((r) => [r.id, r]));
+    const picked = d.renterIds.map((i) => by.get(i)).filter(Boolean), avail = all.filter((r) => !d.renterIds.includes(r.id));
+    return `<label class="f">Property<select id="lf-property">${[["", "— No property —"], ...props().map((p) => [p, p])].map(([v, l]) => `<option value="${esc(v)}"${v === d.property ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
+      <label class="f">Lease start<input id="lf-start" type="date" value="${esc(d.start)}"></label>
+      <label class="f">Lease end (blank = month-to-month)<input id="lf-end" type="date" value="${esc(d.end)}"></label>
+      <label class="f">Monthly rent<input id="lf-rent" inputmode="decimal" value="${esc(d.rent)}"></label>
+      <label class="f">Rent due day<input id="lf-dueDay" type="number" inputmode="numeric" value="${esc(d.dueDay)}"></label>
+      <label class="f">Security deposit<select id="lf-depositId"><option value="">—</option>${S.data.deposits.map((x) => `<option value="${esc(x.id)}"${x.id === d.depositId ? " selected" : ""}>${esc(`${x.tenant || "Deposit"} · ${fmt.format(x.amount)} (${x.status})`)}</option>`).join("")}</select></label>
+      <div class="lf-renters" data-testid="lease-renters"><div class="lbl">Renters on this lease</div>
+        ${picked.length ? picked.map((r, i) => `<div class="lf-r" data-testid="lease-renter"><div class="main"><b>${esc(r.name)}</b>${i === 0 ? ` <span class="pill-mini ut-sent">Primary</span>` : ""}<div class="muted">${esc(rContact(r))}</div></div>
+          ${i > 0 ? `<button type="button" class="linkbtn" data-action="lf-primary" data-id="${esc(r.id)}">Make primary</button>` : ""}<button type="button" class="linkbtn" data-action="lf-remove" data-id="${esc(r.id)}">Remove</button></div>`).join("")
+          : `<p class="muted">No renters linked yet. Pick people below, or type the names in the free-text field.</p>`}
+        ${avail.length ? `<div class="lf-add"><select id="lf-pick" data-testid="lf-pick"><option value="">Add an existing renter…</option>${avail.map((r) => `<option value="${esc(r.id)}">${esc(r.name)}</option>`).join("")}</select><button type="button" class="btn small secondary" data-action="lf-add-existing">Add</button></div>` : ""}
+        ${d.adding ? `<div class="lf-new" data-testid="lf-new"><div class="lbl">New renter</div>
+          <label class="f">Name<input id="lf-rn-name" autocomplete="off" value="${esc(d.newR.name)}"></label>
+          <label class="f">Email<input id="lf-rn-email" type="email" autocomplete="off" value="${esc(d.newR.email)}"></label>
+          <label class="f">Phone<input id="lf-rn-phone" type="tel" autocomplete="off" value="${esc(d.newR.phone)}"></label>
+          <label class="f">Mailing address<textarea id="lf-rn-address" rows="2">${esc(d.newR.address)}</textarea></label>
+          <button type="button" class="btn small" data-action="lf-create" data-testid="lf-create">Add renter to lease</button> <button type="button" class="btn small secondary" data-action="lf-cancel-new">Cancel</button></div>`
+          : `<button type="button" class="btn small secondary" data-action="lf-new-renter" data-testid="lf-new-renter">+ New renter</button>`}
+      </div>
+      ${picked.length ? `<p class="muted" data-testid="lease-tenants-preview">Shown as: <b>${esc(RL.joinNames(picked.map((r) => r.name)))}</b> (filled in for older apps)</p>`
+        : `<label class="f">Tenant name(s), free text<input id="lf-tenants" value="${esc(d.tenants)}" placeholder="Jane Doe &amp; John Doe"></label>`}
+      <button class="btn" data-save data-action="save-record">${d.id ? "Save changes" : "Save"}</button>
+      ${d.id ? `<button class="btn danger" data-action="delete-record">Delete</button>` : ""}`;
+  }
   function leaseForm(rec) {
-    recordForm({ title: rec ? "Edit lease" : "New lease", list: "leases", what: "lease", rec, saved: "Lease saved", clean: RL.cleanLease,
-      defaults: { property: defaultProp(), dueDay: 1, start: today().slice(0, 8) + "01" },
-      fields: [propField, { key: "tenants", label: "Tenant name(s)" }, { key: "start", label: "Lease start", type: "date" },
-        { key: "end", label: "Lease end (blank = month-to-month)", type: "date" }, { key: "rent", label: "Monthly rent", mode: "decimal" },
-        { key: "dueDay", label: "Rent due day", type: "number", mode: "numeric" },
-        { key: "depositId", label: "Security deposit", type: "select", options: () => [["", "—"], ...S.data.deposits.map((d) => [d.id, `${d.tenant || "Deposit"} · ${fmt.format(d.amount)} (${d.status})`])] }],
-      link: (data, l) => { if (l.depositId) data.deposits = data.deposits.map((d) => (d.id === l.depositId ? { ...d, leaseId: l.id } : d)); } });
+    const r = rec || { property: defaultProp(), dueDay: 1, start: today().slice(0, 8) + "01", end: "", rent: "", depositId: "", tenants: "", renterIds: [] };
+    LD = { id: rec ? rec.id : null, base: rec || null, property: r.property || "", start: r.start || "", end: r.end || "", rent: r.rent === "" || r.rent == null ? "" : String(r.rent),
+      dueDay: String(r.dueDay || 1), depositId: r.depositId || "", tenants: r.tenants || "", renterIds: [...(r.renterIds || [])], created: [], adding: false, newR: { name: "", email: "", phone: "", address: "" } };
+    openSheet({ title: rec ? "Edit lease" : "New lease", body: leaseFormBody, save: saveLease, del: () => deleteRow("leases", rec.id, "lease") });
+  }
+  async function saveLease() {
+    ldSync();
+    const d = LD, names = RL.joinNames(d.renterIds.map((i) => (ldRenters().find((r) => r.id === i) || {}).name).filter(Boolean));
+    const out = { ...(d.base || {}), id: d.id || RL.newId(), property: d.property, start: d.start, end: d.end, rent: d.rent, dueDay: d.dueDay, depositId: d.depositId,
+      renterIds: d.renterIds, tenants: names || d.tenants.trim() };
+    let clean;
+    try { clean = RL.cleanLease(out); } catch (e) { alert(e.message); return; }
+    const data = clone();
+    data.renters = [...(data.renters || []), ...d.created.filter((r) => d.renterIds.includes(r.id))];
+    data.leases = d.base ? data.leases.map((x) => (x.id === clean.id ? clean : x)) : [clean, ...data.leases];
+    if (clean.depositId) data.deposits = data.deposits.map((x) => (x.id === clean.depositId ? { ...x, leaseId: clean.id } : x));
+    if (await commit(data, [], "Lease saved")) { closeSheet(); render(); }
+  }
+  function leaseDraftAction(a, el) {
+    ldSync();
+    const d = LD;
+    if (a === "lf-new-renter") d.adding = true;
+    else if (a === "lf-cancel-new") d.adding = false;
+    else if (a === "lf-add-existing") { const v = $("lf-pick") ? $("lf-pick").value : ""; if (v && !d.renterIds.includes(v)) d.renterIds.push(v); }
+    else if (a === "lf-remove") d.renterIds = d.renterIds.filter((i) => i !== el.dataset.id);
+    else if (a === "lf-primary") d.renterIds = [el.dataset.id, ...d.renterIds.filter((i) => i !== el.dataset.id)];
+    else if (a === "lf-create") {
+      let r;
+      try { r = RL.cleanRenter({ ...d.newR, id: RL.newId() }); } catch (e) { alert(e.message); return; }
+      d.created.push(r); d.renterIds.push(r.id); d.adding = false; d.newR = { name: "", email: "", phone: "", address: "" };
+    }
+    ldRedraw();
   }
   function tripForm(rec) {
     recordForm({ title: rec ? "Edit trip" : "Log a trip", list: "trips", what: "trip", rec, saved: "Trip saved", clean: RL.cleanTrip,
@@ -2083,6 +2216,14 @@
     return items.slice(0, limit || 3).map((r) => `<div class="banner rec-banner" data-testid="util-banner"><div class="rec-banner-text">🧾 <b>${esc(r.label)}</b> · ${esc(r.property)} · ${r.bills} bill${r.bills === 1 ? "" : "s"}, ${fmt.format(r.total)}</div>
       <div class="rec-banner-actions"><button class="btn small" data-action="ut-start" data-property="${esc(r.property)}" data-month="${r.month}">Create invoice</button></div></div>`).join("");
   }
+  // Who the invoice is addressed to: every renter on the active lease (primary first), with their contact details.
+  function utBillToHTML(u) {
+    const bt = RL.utilityBillTo(S.data, u.property, u.month);
+    if (!bt.lease) return `<p class="muted" data-testid="ut-billto">No lease covers ${esc(RL.monthLabel(u.month))} for this property, so type the tenant above.</p>`;
+    if (!bt.linked) return `<p class="muted" data-testid="ut-billto">No renters are linked to this lease, so its tenant text is used. Link renters under More ▸ Leases to add their email, phone and address to the invoice.</p>`;
+    return `<div class="ut-billto" data-testid="ut-billto"><div class="lbl">Bill to (from the lease)</div>${bt.bill_to.map((r, i) => `<div class="ut-bt-r" data-testid="ut-billto-renter"><b>${esc(r.name)}</b>${i === 0 && bt.bill_to.length > 1 ? " (primary)" : ""}
+      <div class="muted">${esc([r.email, r.phone].filter(Boolean).join(" · "))}${r.address ? `<br>${esc(r.address).replace(/\n/g, "<br>")}` : ""}</div></div>`).join("")}</div>`;
+  }
   function utStatusPill(s) { return `<span class="pill-mini ut-${s}">${esc(RL.UTILITY_STATUS_LABEL[s] || s)}</span>`; }
   function utBillRow(b, u) {
     if (b.split) {
@@ -2145,6 +2286,7 @@
           <label class="f">Invoice date<input id="ut-invdate" type="date" data-ut="invoiceDate" value="${esc(u.invoiceDate)}"></label>
           <label class="f">Due date<input id="ut-duedate" type="date" data-ut="dueDate" value="${esc(u.dueDate)}"></label>
         </div>
+        ${utBillToHTML(u)}
         <label class="f">From (your name and address)<textarea id="ut-landlord" data-ut-text="landlord" rows="3" placeholder="Your name&#10;Street address&#10;City, ST ZIP">${esc(u.landlord)}</textarea></label>
         <label class="f">Notes / payment instructions<textarea id="ut-notes" data-ut-text="notes" rows="3" placeholder="e.g. Zelle to you@example.com">${esc(u.notes)}</textarea></label>
         <button class="btn" data-save data-action="ut-generate" data-mode="pdf">${edit ? "Save changes &amp; download PDF" : "Create invoice &amp; download PDF"}</button>
@@ -2222,7 +2364,8 @@
     let r;
     try {
       r = RL.generateUtilityInvoice(clone(), { id: u.editingId || undefined, property: u.property, month: u.month, includedIds: u.included, typeChoices: u.types,
-        tenant: u.tenant, invoiceDate: u.invoiceDate, dueDate: u.dueDate, notes: u.notes, allowance: u.allowance, landlord: u.landlord, splits: utSplitPayload(u) });
+        tenant: u.tenant, invoiceDate: u.invoiceDate, dueDate: u.dueDate, notes: u.notes, allowance: u.allowance, landlord: u.landlord, splits: utSplitPayload(u),
+        billTo: (() => { const bt = RL.utilityBillTo(S.data, u.property, u.month); return bt.linked ? bt.bill_to : []; })() });
     } catch (e) { alert(e.message); return; }
     if (!(await commit(r.data, [], `Invoice ${r.invoice.number} saved`))) return;
     S.util.editingId = r.invoice.id; S.util.types = {}; S.util.splits = null; utReady(S.util);
@@ -2285,7 +2428,7 @@
   /* ---------------------------------------------------------------- main render */
   const TABS = [["home", "🏠", "Home"], ["activity", "🧾", "Activity"], ["add", "+", "Add"], ["rent", "🗓️", "Rent"], ["more", "☰", "More"]];
   const TITLES = { home: "Rental Ledger", activity: "Activity", rent: "Rent roll", properties: "Properties",
-    deposits: "Deposits", recurring: "Recurring", utilities: "Utility invoices", mileage: "Mileage & office", scan: "Scan receipts", checks: "Data checks",
+    renters: "Renters", leases: "Leases", deposits: "Deposits", recurring: "Recurring", utilities: "Utility invoices", mileage: "Mileage & office", scan: "Scan receipts", checks: "Data checks",
     export: "Export & tax", settings: "Settings", more: "More" };
   function phoneTabOn(k) {
     if (k === "more") return S.tab === "more" || MORE_TABS.has(S.tab);
@@ -2314,6 +2457,8 @@
     if (S.tab === "rent") return rentView();
     if (S.tab === "properties") return propertiesView();
     if (S.tab === "deposits") return depositsView();
+    if (S.tab === "renters") return rentersView();
+    if (S.tab === "leases") return leasesView();
     if (S.tab === "recurring") return recurringView();
     if (S.tab === "utilities") return utilitiesView();
     if (S.tab === "mileage") return mileageView();
@@ -2440,6 +2585,9 @@
     else if (a === "new-deposit") depositForm(null);
     else if (a === "edit-deposit") depositForm(S.data.deposits.find((d) => d.id === el.dataset.id));
     else if (a === "save-record") S.sheet.save();
+    else if (a === "new-renter") renterForm(null);
+    else if (a === "edit-renter") renterForm((S.data.renters || []).find((r) => r.id === el.dataset.id));
+    else if (a.startsWith("lf-")) leaseDraftAction(a, el);
     else if (a === "delete-record") S.sheet.del();
     else if (a === "convert-deposit") convertDeposit(el.dataset.id);
     else if (a === "new-property") propertyForm(null);

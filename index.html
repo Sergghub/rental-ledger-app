@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="rl-version" content="2.0.15">
+<meta name="rl-version" content="2.0.16">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://api.github.com https://cdn.jsdelivr.net data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'self' blob:; object-src 'self' blob:">
 <meta name="referrer" content="no-referrer">
@@ -251,6 +251,19 @@
   .ut-group .r.hd { font-weight: 750; border-bottom: 1px solid var(--line); }
   .ut-group .r.ln { padding-left: 14px; font-size: .88rem; color: var(--ink-soft); }
   .ut-dup { background: rgba(169,59,42,.12); }
+  /* renters & leases (2.0.16) */
+  .lf-renters { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 10px 0; }
+  .lf-renters .lbl, .ut-billto .lbl { font-size: .72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--ink-soft); font-weight: 700; margin-bottom: 6px; }
+  .lf-r { display: flex; align-items: center; gap: 8px; padding: 6px 0; border-top: 1px solid var(--line); }
+  .lf-r:first-of-type { border-top: 0; }
+  .lf-r .main { flex: 1; min-width: 0; }
+  .lf-add { display: flex; gap: 8px; margin: 8px 0; align-items: center; }
+  .lf-new { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; }
+  .ut-billto { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin: 10px 0; }
+  .ut-bt-r { padding: 4px 0; }
+  .pill-mini.ls-active { background: rgba(30,122,78,.16); color: var(--green); }
+  .pill-mini.ls-upcoming { background: rgba(40,100,200,.15); color: #1f4f9c; }
+  .pill-mini.ls-ended { background: var(--chip); color: var(--ink-soft); }
   /* utility invoices (2.0.14) */
   .ut-bills { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
   .ut-bill { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; align-items: center; padding: 10px 12px; border-bottom: 1px solid var(--line); }
@@ -342,7 +355,7 @@
 <div id="sheet-root"></div>
 <div id="receipt-viewer-root"></div>
 <div id="toast-root"></div>
-<script src="core.js?v=2.0.15"></script>
-<script src="app.js?v=2.0.15"></script>
+<script src="core.js?v=2.0.16"></script>
+<script src="app.js?v=2.0.16"></script>
 </body>
 </html>
