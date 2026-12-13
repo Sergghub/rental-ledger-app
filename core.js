@@ -729,6 +729,57 @@
      renters.json is the renter directory. A lease lists its renters by ID in the optional "Renter IDs" column of
      leases.csv (primary first); the free-text Tenants column is kept filled from them for older clients. */
   const capText = (v, n) => (typeof v === "string" ? strip(v) : "").slice(0, n);
+  /* 2.0.17: phone numbers are shown and saved as "+<country code> <area code> xxx-xxxx", e.g. +1 619 555-1234.
+     10 digits -> +1; 11 digits starting with 1 -> +1; a leading + keeps the typed country code. Anything that
+     can't be read as a phone number is left exactly as typed (ok: false) and never blocks a save. */
+  const PHONE_HINT = "Couldn't read this as a phone number. Example: +1 619 555-1234";
+  // Country calling codes, to split "+<code><number>" when the user typed no separator after the code.
+  const CC1 = new Set(["1", "7"]);
+  const CC2 = new Set(("20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 57 58 60 61 62 63 64 65 66 81 82 84 86 90 91 92 93 94 95 98").split(" "));
+  const phoneNational = (d) => {
+    if (d.length === 10) return `${d.slice(0, 3)} ${d.slice(3, 6)}-${d.slice(6)}`;
+    if (d.length === 7) return `${d.slice(0, 3)}-${d.slice(3)}`;
+    if (d.length > 7) return `${d.slice(0, d.length - 7)} ${d.slice(d.length - 7, d.length - 4)}-${d.slice(d.length - 4)}`;
+    return d;
+  };
+  function formatPhone(value) {
+    const raw = typeof value === "string" ? value : (value == null ? "" : String(value));
+    const s = strip(raw);
+    if (!s) return { text: "", ok: true };
+    // only digits and the usual separators; letters (extensions, words) are left as typed
+    if (!/^\+?[\d\s().\-\/]+$/.test(s) || (s.match(/\+/g) || []).length > 1) return { text: raw, ok: false };
+    let digits = s.replace(/\D/g, "");
+    let cc;
+    if (s.startsWith("+")) {
+      if (digits.startsWith("00")) digits = digits.slice(2);
+      if (!digits) return { text: raw, ok: false };
+      const m = /^\+\s*(\d{1,3})[\s().\-\/]/.exec(s);
+      if (digits[0] === "1") cc = "1";
+      else if (m && digits.startsWith(m[1])) cc = m[1];
+      else if (CC1.has(digits[0])) cc = digits[0];
+      else if (CC2.has(digits.slice(0, 2))) cc = digits.slice(0, 2);
+      else cc = digits.slice(0, 3);
+      const nat = digits.slice(cc.length);
+      if (cc === "1") return nat.length === 10 ? { text: `+1 ${phoneNational(nat)}`, ok: true } : { text: raw, ok: false };
+      if (nat.length < 4 || nat.length > 12) return { text: raw, ok: false };
+      return { text: `+${cc} ${phoneNational(nat)}`, ok: true };
+    }
+    if (digits.length === 10) return { text: `+1 ${phoneNational(digits)}`, ok: true };
+    if (digits.length === 11 && digits[0] === "1") return { text: `+1 ${phoneNational(digits.slice(1))}`, ok: true };
+    return { text: raw, ok: false };
+  }
+  const phoneDisplay = (v) => formatPhone(v).text;
+  // The landlord "From" text: a line that starts with an optional label ("Phone:", "Tel.", "Cell", "Mobile") and is
+  // otherwise only a phone number gets that number formatted; every other line is untouched.
+  function formatPhoneLines(text) {
+    if (typeof text !== "string" || !text) return text || "";
+    return text.split("\n").map((ln) => {
+      const m = /^(\s*(?:(?:phone|tel|telephone|cell|mobile|ph)\.?\s*:?\s*)?)(.*?)(\s*)$/i.exec(ln);
+      if (!m || !m[2] || !/\d/.test(m[2])) return ln;
+      const r = formatPhone(m[2]);
+      return r.ok ? m[1] + r.text + m[3] : ln;
+    }).join("\n");
+  }
   function cleanRenter(r) {
     if (!r || typeof r !== "object" || Array.isArray(r)) throw new LedgerError("A renter needs a name.");
     const name = capText(r.name, 200);
@@ -820,7 +871,7 @@
     if (!lease) return { tenant: "", bill_to: [], lease: null, linked: false };
     const found = leaseRenters(lease, data.renters);
     if (found.length) return { tenant: joinNames(found.map((r) => r.name)), lease, linked: true,
-      bill_to: found.map((r) => ({ name: r.name, email: r.email, phone: r.phone, address: r.address })) };
+      bill_to: found.map((r) => ({ name: r.name, email: r.email, phone: phoneDisplay(r.phone), address: r.address })) };
     return { tenant: lease.tenants || "", bill_to: [], lease, linked: false };
   }
   const utilityTenant = (data, propertyName, month) => utilityBillTo(data, propertyName, month).tenant;
@@ -918,10 +969,11 @@
     const inv = cleanInvoice({
       id: old ? old.id : newId(), number: old ? old.number : utilityInvoiceNumber(o.property, o.month, others),
       property: o.property, tenant: o.tenant, month: o.month,
-      bill_to: o.billTo !== undefined ? o.billTo : utilityBillTo(data, o.property, o.month).bill_to,
+      bill_to: (Array.isArray(o.billTo !== undefined ? o.billTo : utilityBillTo(data, o.property, o.month).bill_to) ? (o.billTo !== undefined ? o.billTo : utilityBillTo(data, o.property, o.month).bill_to) : [])
+        .map((r) => (r && typeof r === "object" ? { ...r, phone: phoneDisplay(r.phone) } : r)),   // 2.0.17: saved in the standard phone format
       items: chosen,
       included_types: st.includedTypes, allowance, invoice_date: invoiceDate, due_date: dueDate, notes: o.notes,
-      landlord: o.landlord !== undefined ? o.landlord : ((data.taxSettings && data.taxSettings.landlord) || ""),
+      landlord: formatPhoneLines(o.landlord !== undefined ? o.landlord : ((data.taxSettings && data.taxSettings.landlord) || "")),
       status: old ? old.status : "draft", paid_date: "", income_id: old ? old.income_id : "" });
     const next = { ...data, utilityInvoices: old ? data.utilityInvoices.map((i) => (i.id === old.id ? inv : i)) : [...(data.utilityInvoices || []), inv],
       utilitySplits: cleanSplits(splitMap) };
@@ -939,7 +991,7 @@
       if (Object.keys(vt).length || p.utility_vendor_types) q.utility_vendor_types = vt;
       return q;
     });
-    if (o.landlord !== undefined) next.taxSettings = { ...(data.taxSettings || defaultTaxSettings()), landlord: strip(o.landlord) };
+    if (o.landlord !== undefined) next.taxSettings = { ...(data.taxSettings || defaultTaxSettings()), landlord: strip(formatPhoneLines(o.landlord)) };
     return { data: next, invoice: inv };
   }
 
@@ -1110,13 +1162,13 @@
     const meta = [["Invoice no.", inv.number], ["Invoice date", dateLabel(inv.invoice_date)], ["Due date", dateLabel(inv.due_date)], ["Billing month", monthLabel(inv.month)]];
     meta.forEach(([a, b], i) => { page.push(T(a, 10, false, 372, 712 - i * 16)); page.push(TR(b, 10, true, R, 712 - i * 16)); });
     page.push(T("FROM", 8, true, L, 738));
-    const from = strip(inv.landlord) ? wrapText(inv.landlord, 10, false, 280).slice(0, 5) : [""];
+    const from = strip(inv.landlord) ? wrapText(formatPhoneLines(inv.landlord), 10, false, 280).slice(0, 5) : [""];
     from.forEach((ln, i) => page.push(T(ln, 10, i === 0, L, 724 - i * 13)));
     page.push(T("BILL TO", 8, true, L, 638));
     page.push(T(inv.tenant || "Tenant", 12, true, L, 623));
     // each renter's email and phone, then the mailing address (once if they share it)
     const bt = inv.bill_to || [], multi = bt.length > 1, billLines = [];
-    for (const r of bt) { const c = [r.email, r.phone].filter(Boolean).join(", "); if (c) billLines.push(multi ? `${r.name}: ${c}` : c); }
+    for (const r of bt) { const c = [r.email, phoneDisplay(r.phone)].filter(Boolean).join(", "); if (c) billLines.push(multi ? `${r.name}: ${c}` : c); }
     const addrs = [...new Set(bt.map((r) => strip(r.address).replace(/\s*\n\s*/g, "\n")).filter(Boolean))];
     if (addrs.length === 1) billLines.push(...addrs[0].split("\n"));
     else if (addrs.length > 1) bt.filter((r) => strip(r.address)).forEach((r) => billLines.push(`${r.name}: ${strip(r.address).replace(/\s*\n\s*/g, ", ")}`));
@@ -2005,7 +2057,7 @@
     const changed = Object.keys(n).filter((i) => i in o && JSON.stringify(n[i]) !== JSON.stringify(o[i]));
     if (added.length === 1 && !removed.length && !changed.length) {
       const r = n[added[0]];
-      return `Add ${"category" in r ? "expense" : "income"} ${r.date} $${fmt2(r.amount)} (${host})`;
+      return `Add ${"category" in r ? "expense" : "income"} ${r.date} ${moneyText(r.amount)} (${host})`;
     }
     if (removed.length === 1 && !added.length && !changed.length) return `Delete ${removed[0]} (${host})`;
     if (changed.length === 1 && !added.length && !removed.length) return `Edit ${changed[0]} (${host})`;
@@ -2214,11 +2266,25 @@
     }
     return t.replace(/\\/g, "\\\\").replace(/\(/g, "\\(").replace(/\)/g, "\\)");
   }
+  /* 2.0.17: the one money formatter for everything shown (both apps, PDFs, messages): $12,345.67 and -$1,200.00.
+     Display only: stored CSV/JSON numbers are unchanged. */
   function moneyText(v) {
     const n = Number(v);
-    const abs = Math.abs(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    return n < 0 ? `-$${abs}` : `$${abs}`;
+    const x = isFinite(n) ? n : 0;
+    const abs = Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return x < 0 ? `-$${abs}` : `$${abs}`;
   }
+  // Money in an input field: 12,345.67 (no $ sign; the field may show one). Empty stays empty; text that isn't a
+  // number is left as typed.
+  function moneyInputText(v) {
+    if (v === "" || v === null || v === undefined) return "";
+    let n;
+    try { n = typeof v === "number" ? v : parseAmount(v); } catch (e) { return String(v); }
+    if (!isFinite(n)) return String(v);
+    return n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  // A typed amount as a plain string for saving/Number(): strips $ , and spaces ("$12,345.67" -> "12345.67").
+  const amountInput = (v) => String(v == null ? "" : v).replace(/[$,\s]/g, "");
   function buildPdf(pages) {
     const objs = ["<< /Type /Catalog /Pages 2 0 R >>", null,
       "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
@@ -2338,6 +2404,8 @@
     }
     sheet("All properties", null);
     for (const n of names) sheet(n, n);
+    // 2.0.17: money columns use a number format with thousands separators (values stay numbers, not text)
+    const fmtCols = (ws, cols) => cols.forEach((c) => { ws.getColumn(c).eachCell((cell, rn) => { if (rn > 1 && typeof cell.value === "number") cell.numFmt = money; }); });
     const est = wb.addWorksheet("Estimates");
     est.addRow(["Property", "Purchase date", "Purchase price", "Depreciable basis", `${year} depreciation`, `${year} est. property tax`]);
     const rate = data.taxRatePercent == null ? DEFAULT_TAX_RATE : data.taxRatePercent;
@@ -2361,6 +2429,9 @@
       milWs.addRow([]);
       milWs.addRow(["Home office", ho.detail, "", "", "", "", "", "", "", ho.amount]);
     }
+    fmtCols(est, [3, 4, 5, 6]);
+    fmtCols(dep, [4, 7]);
+    fmtCols(milWs, [10]);
     const buf = await wb.xlsx.writeBuffer();
     return buf instanceof Uint8Array ? buf : new Uint8Array(buf);
   }
@@ -2986,7 +3057,7 @@
     UTILITY_INVOICES, UTILITY_INCOME_TYPE, DEFAULT_UTILITY_ALLOWANCE, DEFAULT_INVOICE_DUE_DAYS, UTILITY_TYPES, UTILITY_TYPE_LABEL, DEFAULT_UTILITY_INCLUDED,
     UTILITY_BILL_TYPES, UTILITY_STATUSES, UTILITY_STATUS_LABEL, utilityTypeLabel, utilityTypeParts, utilityCategories, utilitySettings, classifyUtilityBill,
     utilityIncludedByDefault, utilityBills, utilityDefaultIds, utilityTotals, monthLabel, monthName, addDaysISO, propertyInitials, utilityInvoiceNumber,
-    activeLease, utilityTenant, utilityBillTo, RENTERS, cleanRenter, rentersFromText, rentersText, joinNames, leaseRenters, leaseNames, syncLeaseTenants, LEASE_STATUS_LABEL, LEASE_ENDING_DAYS, leaseStatus, leaseRows, leasesEndingSoon, leasesForRenter, deleteRenter, cleanBillTo, LEASE_COLS_V2016, leaseCols, splitIds, daysBetween, cleanInvoice, invoicesFromText, invoicesText, liveInvoice, generateUtilityInvoice, markInvoiceSent, markInvoicePaid,
+    activeLease, utilityTenant, utilityBillTo, RENTERS, moneyText, moneyInputText, amountInput, formatPhone, phoneDisplay, formatPhoneLines, PHONE_HINT, cleanRenter, rentersFromText, rentersText, joinNames, leaseRenters, leaseNames, syncLeaseTenants, LEASE_STATUS_LABEL, LEASE_ENDING_DAYS, leaseStatus, leaseRows, leasesEndingSoon, leasesForRenter, deleteRenter, cleanBillTo, LEASE_COLS_V2016, leaseCols, splitIds, daysBetween, cleanInvoice, invoicesFromText, invoicesText, liveInvoice, generateUtilityInvoice, markInvoiceSent, markInvoicePaid,
     unmarkInvoicePaid, voidInvoice, invoiceHasIncome, utilityReminders, invoiceReceiptPaths, invoiceFileName, utilityInvoicePdf, invoiceSubtotalLabel,
     textWidth, utilityVendorKey, cleanUtilityFields,
     SPLIT_PARTS, partKey, isSplittable, cleanSplits, splitsFromText, checkSplit, balanceSplit, parseUtilitySummary, splitFromSummary, fitSplitToBill,

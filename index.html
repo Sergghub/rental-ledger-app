@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="rl-version" content="2.0.16">
+<meta name="rl-version" content="2.0.17">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'wasm-unsafe-eval'; worker-src 'self' blob:; connect-src 'self' https://api.github.com https://cdn.jsdelivr.net data:; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-src 'self' blob:; object-src 'self' blob:">
 <meta name="referrer" content="no-referrer">
@@ -315,6 +315,8 @@
     nav.tabs button { flex: none; flex-direction: row; justify-content: flex-start; gap: 10px; font-size: .92rem; padding: 9px 12px; border-radius: 10px; text-align: left; }
     nav.tabs button .ic { font-size: 1.15rem; width: 26px; text-align: center; line-height: 1; }
     nav.tabs button.add .ic { margin-top: 0; width: 26px; height: 26px; font-size: 1.1rem; }
+    /* 2.0.17: set Add apart from Activity in the side nav */
+    nav.tabs button.add { margin-left: 24px; margin-top: 2px; margin-bottom: 2px; }
     nav.tabs button.on { background: rgba(30,122,78,.12); }
     .brand { display: block; font-weight: 800; font-size: 1.05rem; padding: 10px 12px 14px; color: var(--green); letter-spacing: -.01em; }
     .nav-section { display: block; font-size: .68rem; font-weight: 800; text-transform: uppercase; letter-spacing: .04em; color: var(--ink-soft); padding: 14px 12px 4px; }
@@ -355,7 +357,7 @@
 <div id="sheet-root"></div>
 <div id="receipt-viewer-root"></div>
 <div id="toast-root"></div>
-<script src="core.js?v=2.0.16"></script>
-<script src="app.js?v=2.0.16"></script>
+<script src="core.js?v=2.0.17"></script>
+<script src="app.js?v=2.0.17"></script>
 </body>
 </html>

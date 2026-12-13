@@ -3,13 +3,13 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.16";
+  const APP_VERSION = "2.0.17";
   const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
   const TESSERACT_SRI = "sha384-GJqSu7vueQ9qN0E9yLPb3Wtpd7OrgK8KmYzC8T1IysG1bcvxvIO4qtYR/D3A991F";
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-  const fmt = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+  const fmt = { format: (v) => RL.moneyText(v) };   // 2.0.17: the shared money formatter ($12,345.67, -$1,200.00)
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const today = () => RL.localISODate();
   const $ = (id) => document.getElementById(id);
@@ -19,7 +19,7 @@
   const DESKTOP_NAV = [
     ["home", "🏠", "Home"], ["activity", "🧾", "Activity"], ["add", "+", "Add"], ["rent", "🗓️", "Rent roll"],
     ["---", "", "Records"],
-    ["properties", "🏘️", "Properties"], ["renters", "👥", "Renters"], ["leases", "📄", "Leases"], ["recurring", "🔁", "Recurring"], ["utilities", "🧾", "Utility invoices"], ["deposits", "🔐", "Deposits"], ["mileage", "🚗", "Mileage & office"],
+    ["properties", "🏘️", "Properties"], ["leases", "📄", "Leases"], ["renters", "👥", "Renters"], ["recurring", "🔁", "Recurring"], ["utilities", "🧾", "Utility invoices"], ["deposits", "🔐", "Deposits"], ["mileage", "🚗", "Mileage & office"],
     ["scan", "📷", "Scan receipts"], ["checks", "✅", "Data checks"],
     ["---2", "", "Files"],
     ["export", "📦", "Export & tax"], ["settings", "⚙️", "Settings"],
@@ -194,7 +194,7 @@
     let s = `<div class="chart-wrap" data-chart="cashflow"><svg class="chart" viewBox="0 0 ${W} ${H}" role="group" aria-label="Monthly income and expenses">`;
     for (let i = 0; i <= 2; i++) {
       const v = max * i / 2, yy = y(v);
-      s += `<line x1="${pl}" x2="${W}" y1="${yy}" y2="${yy}" stroke="currentColor" stroke-opacity=".12"/><text x="${pl - 4}" y="${yy + 3}" font-size="9" text-anchor="end" fill="currentColor" opacity=".6">${v >= 1000 ? "$" + (v / 1000).toFixed(1) + "k" : "$" + v.toFixed(0)}</text>`;
+      s += `<line x1="${pl}" x2="${W}" y1="${yy}" y2="${yy}" stroke="currentColor" stroke-opacity=".12"/><text x="${pl - 4}" y="${yy + 3}" font-size="9" text-anchor="end" fill="currentColor" opacity=".6">${esc(RL.moneyText(v).replace(/\.00$/, ""))}</text>`;
     }
     months.forEach((m, i) => {
       const x = pl + i * gw + 1;
@@ -647,7 +647,7 @@
       title: isNew ? "New recurring entry" : "Edit recurring entry",
       body: () => `
         <label class="f">Type<select id="rc-kind" ${isNew ? "" : "disabled"}><option value="expense"${r.kind !== "income" ? " selected" : ""}>Expense</option><option value="income"${r.kind === "income" ? " selected" : ""}>Income</option></select></label>
-        <label class="f">Amount<input id="rc-amount" class="amount-input" inputmode="decimal" placeholder="$0.00" value="${r.amount ? Number(r.amount).toFixed(2) : ""}"></label>
+        <label class="f">Amount<input id="rc-amount" class="amount-input" inputmode="decimal" placeholder="$0.00" value="${r.amount ? esc(RL.moneyInputText(r.amount)) : ""}"></label>
         <label class="f"><span id="rc-vendor-label">${r.kind === "income" ? "Payer / description" : "Vendor"}</span><input id="rc-vendor" list="vendor-list" autocomplete="off" value="${esc(r.vendor || "")}" placeholder="${r.kind === "income" ? "e.g. J. Rivera" : "e.g. State Farm, HOA"}"></label>
         <datalist id="vendor-list">${vendors().map((v) => `<option value="${esc(v)}">`).join("")}</datalist>
         <label class="f"><span id="rc-cat-label">${r.kind === "income" ? "Income type" : "Category"}</span><select id="rc-category">${options(r.kind === "income" ? RL.INCOME_TYPES : RL.EXPENSE_CATEGORIES, r.category)}</select></label>
@@ -804,8 +804,8 @@
     return `<div class="list" style="margin-top:12px">
       ${itemTab("properties", "🏘️", "Properties", "Purchase details, depreciation and mortgage")}
       ${itemTab("mileage", "🚗", "Mileage &amp; home office", "Trips, IRS rates and the home-office deduction")}
-      ${itemTab("renters", "👥", "Renters", "Names, emails, phones and mailing addresses")}
       ${itemTab("leases", "📄", "Leases", "Dates, renters and rent; ending-soon reminders")}
+      ${itemTab("renters", "👥", "Renters", "Names, emails, phones and mailing addresses")}
       ${itemTab("recurring", "🔁", `Recurring${dueItems().length ? ` <span class="badge">${dueItems().length}</span>` : ""}`, "Rent, HOA, mortgage, insurance and other repeats")}
       ${itemTab("utilities", "🧾", "Utility invoices", "Monthly electric, gas &amp; water bills over the allowance")}
       ${itemTab("deposits", "🔐", "Security deposits", "Held, refunded or kept")}
@@ -966,7 +966,7 @@
     return `<h3 class="form-sub">Utility billing <span class="muted" style="font-weight:400">(monthly invoice for the tenant)</span></h3>
       <label class="check"><input type="checkbox" id="prop-ut-on"${st.enabled ? " checked" : ""}> Bill this property's utilities monthly (reminder after month-end)</label>
       <div class="form-grid">
-        <label class="f">Monthly allowance ($)<input id="prop-ut-allow" inputmode="decimal" value="${esc(st.allowance)}"></label>
+        <label class="f">Monthly allowance ($)<input id="prop-ut-allow" inputmode="decimal" value="${esc(RL.moneyInputText(st.allowance))}"></label>
       </div>
       <div class="muted" style="margin-top:6px">Bill types included by default</div>
       <div class="ut-types">${RL.UTILITY_TYPES.map((t) => `<label class="check"><input type="checkbox" data-ut-prop-type="${t}"${st.includedTypes.includes(t) ? " checked" : ""}> ${esc(RL.UTILITY_TYPE_LABEL[t])}</label>`).join("")}</div>`;
@@ -989,16 +989,16 @@
       body: () => `<div class="form-grid">
         <label class="f">Property<input id="prop-name" value="${esc(r.name || "")}" placeholder="123 Main St"></label>
         <label class="f">Purchase date<input id="prop-date" type="date" value="${esc(r.purchaseDate || "")}"></label>
-        <label class="f">Purchase price<input id="prop-price" inputmode="decimal" value="${r.purchasePrice ? Number(r.purchasePrice) : ""}"></label>
-        <label class="f">Land value (optional)<input id="prop-land" inputmode="decimal" placeholder="Defaults to ${RL.DEFAULT_LAND_PERCENT}% of price" value="${r.landValue === "" || r.landValue == null ? "" : r.landValue}"></label>
-        <label class="f">Cash invested<input id="prop-cash" inputmode="decimal" placeholder="Down payment + closing + rehab" value="${r.cashInvested === "" || r.cashInvested == null ? "" : r.cashInvested}"></label>
-        <label class="f">Monthly mortgage payment<input id="prop-mpay" inputmode="decimal" value="${r.mortgagePayment === "" || r.mortgagePayment == null ? "" : r.mortgagePayment}"></label>
-        <label class="f">Mortgage balance<input id="prop-mbal" inputmode="decimal" value="${r.mortgageBalance === "" || r.mortgageBalance == null ? "" : r.mortgageBalance}"></label>
+        <label class="f">Purchase price<input id="prop-price" inputmode="decimal" value="${r.purchasePrice ? esc(RL.moneyInputText(r.purchasePrice)) : ""}"></label>
+        <label class="f">Land value (optional)<input id="prop-land" inputmode="decimal" placeholder="Defaults to ${RL.DEFAULT_LAND_PERCENT}% of price" value="${r.landValue === "" || r.landValue == null ? "" : esc(RL.moneyInputText(r.landValue))}"></label>
+        <label class="f">Cash invested<input id="prop-cash" inputmode="decimal" placeholder="Down payment + closing + rehab" value="${r.cashInvested === "" || r.cashInvested == null ? "" : esc(RL.moneyInputText(r.cashInvested))}"></label>
+        <label class="f">Monthly mortgage payment<input id="prop-mpay" inputmode="decimal" value="${r.mortgagePayment === "" || r.mortgagePayment == null ? "" : esc(RL.moneyInputText(r.mortgagePayment))}"></label>
+        <label class="f">Mortgage balance<input id="prop-mbal" inputmode="decimal" value="${r.mortgageBalance === "" || r.mortgageBalance == null ? "" : esc(RL.moneyInputText(r.mortgageBalance))}"></label>
         <label class="f">Mortgage rate %<input id="prop-mrate" inputmode="decimal" value="${r.mortgageRate === "" || r.mortgageRate == null ? "" : r.mortgageRate}"></label>
       </div>
       <h3 class="form-sub">Market value <span class="muted" style="font-weight:400">(optional — your estimate; earlier values are kept in the history)</span></h3>
       <div class="form-grid">
-        <label class="f">Market value<input id="prop-mv" inputmode="decimal" placeholder="e.g. 925000" value="${r.marketValue === "" || r.marketValue == null ? "" : r.marketValue}"></label>
+        <label class="f">Market value<input id="prop-mv" inputmode="decimal" placeholder="e.g. 925000" value="${r.marketValue === "" || r.marketValue == null ? "" : esc(RL.moneyInputText(r.marketValue))}"></label>
         <label class="f">As of<input id="prop-mv-date" type="date" value="${esc(r.marketValueDate || "")}"></label>
         <label class="f">Source / note<input id="prop-mv-source" list="mv-sources" maxlength="80" placeholder="Zillow, Redfin, Realtor, Manual…" value="${esc(r.marketValueSource || "")}"></label>
       </div>
@@ -1010,10 +1010,10 @@
     });
   }
   async function saveProperty(id) {
-    const name = val("prop-name"), purchaseDate = val("prop-date"), purchasePrice = Number(val("prop-price").replace(/,/g, ""));
+    const name = val("prop-name"), purchaseDate = val("prop-date"), purchasePrice = Number(RL.amountInput(val("prop-price")));
     if (!name || !purchaseDate || !(purchasePrice > 0)) { alert("Enter a name, purchase date and a price above zero."); return; }
-    const num = (id) => { const v = val(id); return v === "" ? "" : Number(v); };
-    const marketValue = val("prop-mv");
+    const num = (id) => { const v = RL.amountInput(val(id)); return v === "" ? "" : Number(v); };
+    const marketValue = RL.amountInput(val("prop-mv"));
     let marketValueDate = val("prop-mv-date");
     if (marketValue && !marketValueDate) marketValueDate = RL.localISODate();
     // Use the history from the latest loaded copy (after a conflict reload too) so no past value is lost.
@@ -1056,7 +1056,7 @@
         <label class="f">Office square feet<input id="ho-office" inputmode="decimal" value="${h.officeSqft || ""}"></label>
         <label class="f" id="ho-home-wrap">Home square feet (actual method)<input id="ho-home" inputmode="decimal" value="${h.homeSqft || ""}"></label>
       </div>
-      <div id="ho-actual" class="form-grid" style="margin-top:8px">${actual.map(([k, l]) => `<label class="f">${l}<input id="ho-${k}" inputmode="decimal" value="${h[k] || ""}"></label>`).join("")}</div>
+      <div id="ho-actual" class="form-grid" style="margin-top:8px">${actual.map(([k, l]) => `<label class="f">${l}<input id="ho-${k}" inputmode="decimal" value="${h[k] ? esc(RL.moneyInputText(h[k])) : ""}"></label>`).join("")}</div>
       <label class="f">Notes<input id="ho-notes" value="${esc(h.notes || "")}"></label>
       <div class="toolbar"><button class="btn" data-action="save-home-office">Save home office</button>
         <button class="btn secondary" data-action="clear-home-office">Clear this year</button></div>
@@ -1075,7 +1075,7 @@
       delete ts.homeOffice[String(S.year)];
     } else {
       const rec = { method: val("ho-method") || "simplified", officeSqft: val("ho-office") || 0, homeSqft: val("ho-home") || 0, notes: val("ho-notes") };
-      RL.HOME_OFFICE_ACTUAL_KEYS.forEach((k) => { rec[k] = val("ho-" + k) || 0; });
+      RL.HOME_OFFICE_ACTUAL_KEYS.forEach((k) => { rec[k] = RL.amountInput(val("ho-" + k)) || 0; });
       ts.homeOffice[String(S.year)] = rec;
     }
     try {
@@ -1153,7 +1153,7 @@
         return `<div class="scan-item">${it.preview ? `<img src="${it.preview}" alt="">` : `<div class="ph"></div>`}
           <div class="body form-grid">
             <label class="f">Date<input type="date" data-scan="${idx}" data-field="date" value="${esc(d.date)}"></label>
-            <label class="f">Amount<input inputmode="decimal" data-scan="${idx}" data-field="amount" value="${esc(d.amount)}"></label>
+            <label class="f">Amount<input inputmode="decimal" data-scan="${idx}" data-field="amount" value="${esc(RL.moneyInputText(d.amount))}"></label>
             <label class="f">Vendor<input data-scan="${idx}" data-field="vendor" value="${esc(d.vendor)}"></label>
             <label class="f">Category<select data-scan="${idx}" data-field="category">${RL.EXPENSE_CATEGORIES.map((c) => `<option ${c === d.category ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></label>
             <label class="f">Property<select data-scan="${idx}" data-field="property">${propOptions(d.property)}</select></label>
@@ -1202,7 +1202,7 @@
       title: isNew ? (kind === "expense" ? "New expense" : "New income") : (kind === "expense" ? "Edit expense" : "Edit income"),
       body: () => `
         ${isNew ? `<div class="seg"><button class="${kind === "expense" ? "on" : ""}" data-action="switch-kind" data-kind="expense">Expense</button><button class="${kind === "income" ? "on" : ""}" data-action="switch-kind" data-kind="income">Income</button></div>` : ""}
-        <label class="f">Amount<input id="tx-amount" class="amount-input" inputmode="decimal" placeholder="$0.00" value="${r.amount ? r.amount.toFixed(2) : ""}"></label>
+        <label class="f">Amount<input id="tx-amount" class="amount-input" inputmode="decimal" placeholder="$0.00" value="${r.amount ? esc(RL.moneyInputText(r.amount)) : ""}"></label>
         <label class="f">Date<input id="tx-date" type="date" value="${esc(r.date)}"></label>
         ${kind === "expense" ? `
           <label class="f">Vendor<input id="tx-vendor" list="vendor-list" autocomplete="off" value="${esc(r.vendor || "")}"></label>
@@ -1300,7 +1300,7 @@
   function applyParsedDraft(d, force) {
     if (!d) return [];
     const filled = [];
-    if (d.amount && (force || !val("tx-amount"))) { const a = $("tx-amount"); if (a) { a.value = d.amount.toFixed(2); filled.push("amount"); } }
+    if (d.amount && (force || !val("tx-amount"))) { const a = $("tx-amount"); if (a) { a.value = RL.moneyInputText(d.amount); filled.push("amount"); } }
     if (d.date) { const a = $("tx-date"); if (a) { a.value = d.date; filled.push("date"); } }
     if (d.vendor && (force || !val("tx-vendor"))) { const a = $("tx-vendor"); if (a) { a.value = d.vendor; filled.push("vendor"); } }
     if (d.vendor && d.categoryReason && d.categoryReason !== "none") { const a = $("tx-category"); if (a) { a.value = d.category; filled.push("category"); } }
@@ -1370,7 +1370,7 @@
       await worker.terminate();
       const d = RL.parseReceipt(data.text, vendors(), S.data.rules, today());
       const filled = [];
-      if (d.amount && !val("tx-amount")) { $("tx-amount").value = d.amount.toFixed(2); filled.push("amount"); }
+      if (d.amount && !val("tx-amount")) { $("tx-amount").value = RL.moneyInputText(d.amount); filled.push("amount"); }
       if (d.date) { $("tx-date").value = d.date; filled.push("date"); }
       if (d.vendor && !val("tx-vendor")) { $("tx-vendor").value = d.vendor; filled.push("vendor"); }
       if (d.vendor && d.categoryReason !== "none") { $("tx-category").value = d.category; filled.push("category"); }
@@ -1434,7 +1434,7 @@
       title: `Rent · ${MONTHS[mi]} ${month.slice(0, 4)}`,
       body: () => `<p class="muted">${esc(lease.tenants || "Tenant")} · ${esc(lease.property)} · due ${esc(cell.due)}</p>
         ${recv.length ? `<div class="list">${recv.map((r) => `<button class="item" data-action="edit-tx" data-kind="income" data-id="${esc(r.id)}"><div class="main"><div class="t">Received ${esc(r.date)}</div><div class="s">${esc(r.notes)}</div></div><div class="amt pos">${fmt.format(r.amount)}</div></button>`).join("")}</div>` : ""}
-        ${owed > 0 ? `<label class="f">Amount received<input id="pay-amount" class="amount-input" inputmode="decimal" value="${owed.toFixed(2)}"></label>
+        ${owed > 0 ? `<label class="f">Amount received<input id="pay-amount" class="amount-input" inputmode="decimal" value="${esc(RL.moneyInputText(owed))}"></label>
           <label class="f">Date received<input id="pay-date" type="date" value="${month < today().slice(0, 7) ? cell.due : today()}"></label>
           <label class="f">Notes<input id="pay-notes" value="${esc(`Rent ${MONTHS[mi]} ${month.slice(0, 4)}${lease.tenants ? " — " + lease.tenants : ""}`)}"></label>
           <button class="btn" data-save data-action="save-payment" data-lease="${esc(leaseId)}" data-month="${month}">Mark paid</button>` : `<p class="banner">Paid in full${cell.status === "late" ? " (late)" : ""}.</p>`}`,
@@ -1479,7 +1479,17 @@
   }
   const propField = { key: "property", label: "Property", type: "select", options: () => [["", "— No property —"], ...props().map((p) => [p, p])] };
   /* ---- renters and leases (2.0.16) ---- */
-  const rContact = (r) => [r.email, r.phone].filter(Boolean).join(" · ");
+  const rContact = (r) => [r.email, RL.phoneDisplay(r.phone)].filter(Boolean).join(" · ");
+  // 2.0.17: phone fields show the standard format "+1 619 555-1234"; on blur the typed value is formatted, and a value
+  // that can't be read stays as typed with a gentle hint (saving is never blocked).
+  const phoneHintHTML = (id) => `<div class="muted phone-hint" id="${id}-hint" data-testid="phone-hint" hidden>${esc(RL.PHONE_HINT)}</div>`;
+  function phoneBlur(el) {
+    if (!el || !/^(rn-phone|lf-rn-phone)$/.test(el.id || "")) return;
+    const r = RL.formatPhone(el.value);
+    if (r.ok) el.value = r.text;
+    const hint = $(el.id + "-hint");
+    if (hint) hint.hidden = r.ok || !el.value.trim();
+  }
   const renterRows = () => [...(S.data.renters || [])].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()) || (a.id < b.id ? -1 : 1));
   function leaseEndingBannerHTML(limit, withLink) {
     return RL.leasesEndingSoon(S.data, today()).filter((r) => !S.prop || r.lease.property === S.prop).slice(0, limit || 3).map((r) => `<div class="banner rec-banner" data-testid="lease-banner">
@@ -1507,14 +1517,15 @@
       title: rec ? "Edit renter" : "New renter",
       body: () => `<label class="f">Name<input id="rn-name" autocomplete="off" value="${esc(r.name)}" placeholder="Jane Doe"></label>
         <label class="f">Email<input id="rn-email" type="email" autocomplete="off" value="${esc(r.email)}" placeholder="jane@example.com"></label>
-        <label class="f">Phone<input id="rn-phone" type="tel" autocomplete="off" value="${esc(r.phone)}" placeholder="(555) 555-0100"></label>
+        <label class="f">Phone<input id="rn-phone" type="tel" autocomplete="off" value="${esc(RL.phoneDisplay(r.phone))}" placeholder="+1 555 555-0100"></label>
+        ${phoneHintHTML("rn-phone")}
         <label class="f">Mailing address<textarea id="rn-address" rows="3" placeholder="Street&#10;City, ST ZIP">${esc(r.address)}</textarea></label>
         <label class="f">Notes<textarea id="rn-notes" rows="2">${esc(r.notes)}</textarea></label>
         ${rec ? renterLeasesHTML(rec.id) : ""}
         <button class="btn" data-save data-action="save-record">${rec ? "Save changes" : "Save"}</button>
         ${rec ? `<button class="btn danger" data-action="delete-record">Delete</button>` : ""}`,
       save: async () => {
-        const out = { ...(rec || {}), id: rec ? rec.id : RL.newId(), name: val("rn-name"), email: val("rn-email"), phone: val("rn-phone"), address: val("rn-address"), notes: val("rn-notes") };
+        const out = { ...(rec || {}), id: rec ? rec.id : RL.newId(), name: val("rn-name"), email: val("rn-email"), phone: RL.phoneDisplay(val("rn-phone")), address: val("rn-address"), notes: val("rn-notes") };
         try { RL.cleanRenter(out); } catch (e) { alert(e.message); return; }
         const data = clone();
         data.renters = rec ? data.renters.map((x) => (x.id === out.id ? out : x)) : [...(data.renters || []), out];
@@ -1549,7 +1560,7 @@
   function ldSync() {
     const d = LD, g = (id, k) => { if ($(id)) d[k] = $(id).value; };
     g("lf-property", "property"); g("lf-start", "start"); g("lf-end", "end"); g("lf-rent", "rent"); g("lf-dueDay", "dueDay"); g("lf-depositId", "depositId"); g("lf-tenants", "tenants");
-    if ($("lf-rn-name")) d.newR = { name: $("lf-rn-name").value, email: $("lf-rn-email").value, phone: $("lf-rn-phone").value, address: $("lf-rn-address").value };
+    if ($("lf-rn-name")) d.newR = { name: $("lf-rn-name").value, email: $("lf-rn-email").value, phone: RL.phoneDisplay($("lf-rn-phone").value), address: $("lf-rn-address").value };
   }
   function ldRedraw() {
     const sc = document.querySelector(".sheet"), top = sc ? sc.scrollTop : 0;
@@ -1562,7 +1573,7 @@
     return `<label class="f">Property<select id="lf-property">${[["", "— No property —"], ...props().map((p) => [p, p])].map(([v, l]) => `<option value="${esc(v)}"${v === d.property ? " selected" : ""}>${esc(l)}</option>`).join("")}</select></label>
       <label class="f">Lease start<input id="lf-start" type="date" value="${esc(d.start)}"></label>
       <label class="f">Lease end (blank = month-to-month)<input id="lf-end" type="date" value="${esc(d.end)}"></label>
-      <label class="f">Monthly rent<input id="lf-rent" inputmode="decimal" value="${esc(d.rent)}"></label>
+      <label class="f">Monthly rent<input id="lf-rent" inputmode="decimal" value="${esc(RL.moneyInputText(d.rent))}"></label>
       <label class="f">Rent due day<input id="lf-dueDay" type="number" inputmode="numeric" value="${esc(d.dueDay)}"></label>
       <label class="f">Security deposit<select id="lf-depositId"><option value="">—</option>${S.data.deposits.map((x) => `<option value="${esc(x.id)}"${x.id === d.depositId ? " selected" : ""}>${esc(`${x.tenant || "Deposit"} · ${fmt.format(x.amount)} (${x.status})`)}</option>`).join("")}</select></label>
       <div class="lf-renters" data-testid="lease-renters"><div class="lbl">Renters on this lease</div>
@@ -1573,7 +1584,8 @@
         ${d.adding ? `<div class="lf-new" data-testid="lf-new"><div class="lbl">New renter</div>
           <label class="f">Name<input id="lf-rn-name" autocomplete="off" value="${esc(d.newR.name)}"></label>
           <label class="f">Email<input id="lf-rn-email" type="email" autocomplete="off" value="${esc(d.newR.email)}"></label>
-          <label class="f">Phone<input id="lf-rn-phone" type="tel" autocomplete="off" value="${esc(d.newR.phone)}"></label>
+          <label class="f">Phone<input id="lf-rn-phone" type="tel" autocomplete="off" value="${esc(RL.phoneDisplay(d.newR.phone))}" placeholder="+1 555 555-0100"></label>
+          ${phoneHintHTML("lf-rn-phone")}
           <label class="f">Mailing address<textarea id="lf-rn-address" rows="2">${esc(d.newR.address)}</textarea></label>
           <button type="button" class="btn small" data-action="lf-create" data-testid="lf-create">Add renter to lease</button> <button type="button" class="btn small secondary" data-action="lf-cancel-new">Cancel</button></div>`
           : `<button type="button" class="btn small secondary" data-action="lf-new-renter" data-testid="lf-new-renter">+ New renter</button>`}
@@ -1592,7 +1604,7 @@
   async function saveLease() {
     ldSync();
     const d = LD, names = RL.joinNames(d.renterIds.map((i) => (ldRenters().find((r) => r.id === i) || {}).name).filter(Boolean));
-    const out = { ...(d.base || {}), id: d.id || RL.newId(), property: d.property, start: d.start, end: d.end, rent: d.rent, dueDay: d.dueDay, depositId: d.depositId,
+    const out = { ...(d.base || {}), id: d.id || RL.newId(), property: d.property, start: d.start, end: d.end, rent: RL.amountInput(d.rent), dueDay: d.dueDay, depositId: d.depositId,
       renterIds: d.renterIds, tenants: names || d.tenants.trim() };
     let clean;
     try { clean = RL.cleanLease(out); } catch (e) { alert(e.message); return; }
@@ -1612,7 +1624,8 @@
     else if (a === "lf-primary") d.renterIds = [el.dataset.id, ...d.renterIds.filter((i) => i !== el.dataset.id)];
     else if (a === "lf-create") {
       let r;
-      try { r = RL.cleanRenter({ ...d.newR, id: RL.newId() }); } catch (e) { alert(e.message); return; }
+      ldSync();
+      try { r = RL.cleanRenter({ ...d.newR, phone: RL.phoneDisplay(d.newR.phone), id: RL.newId() }); } catch (e) { alert(e.message); return; }
       d.created.push(r); d.renterIds.push(r.id); d.adding = false; d.newR = { name: "", email: "", phone: "", address: "" };
     }
     ldRedraw();
@@ -1939,13 +1952,13 @@
   }
   async function saveScanItems() {
     const ready = scanItems.filter((it) => it.status === "done");
-    const valid = ready.filter((it) => it.draft.date && Number(it.draft.amount) > 0);
+    const valid = ready.filter((it) => it.draft.date && Number(RL.amountInput(it.draft.amount)) > 0);
     if (valid.length < ready.length) { alert("Each receipt needs a date and an amount above zero before it can be saved."); return; }
     if (!valid.length) return;
     const data = clone();
     const receipts = [];
     for (const it of valid) {
-      const rec = { id: RL.newId(), date: it.draft.date, amount: Number(it.draft.amount), vendor: it.draft.vendor,
+      const rec = { id: RL.newId(), date: it.draft.date, amount: Number(RL.amountInput(it.draft.amount)), vendor: it.draft.vendor,
         category: it.draft.category, property: it.draft.property, notes: it.draft.notes, source: "phone", attachments: [] };
       if (it.pending) {
         const path = RL.receiptPathFor(rec.date, it.pending.name || rec.vendor || "receipt", rec.id, it.pending.ext || "jpg");
@@ -1971,7 +1984,7 @@
       if (!RL.isSplittable(b)) continue;
       const d = utSplitOf(u, b);
       if (d && d.applied && RL.checkSplit(b.amount, d.gas, d.electric).ok) {
-        b.split = { gas: Number(d.gas), electric: Number(d.electric), ...(d.cca ? { cca: true } : {}) };
+        b.split = { gas: Number(RL.amountInput(d.gas)), electric: Number(RL.amountInput(d.electric)), ...(d.cca ? { cca: true } : {}) };
         b.defaultParts = { gas: b.category !== "Telecom" && RL.utilitySettings(S.data.properties.find((p) => p.name === u.property)).includedTypes.includes("gas"),
           electric: b.category !== "Telecom" && RL.utilitySettings(S.data.properties.find((p) => p.name === u.property)).includedTypes.includes("electric") };
       } else { delete b.split; delete b.defaultParts; }
@@ -1989,7 +2002,7 @@
   }
   const utSplitPayload = (u) => {
     const out = {};
-    for (const [id, d] of Object.entries(u.splits || {})) out[id] = d.applied ? { gas: Number(d.gas), electric: Number(d.electric), ...(d.cca ? { cca: true } : {}), source: d.source || "manual" } : null;
+    for (const [id, d] of Object.entries(u.splits || {})) out[id] = d.applied ? { gas: Number(RL.amountInput(d.gas)), electric: Number(RL.amountInput(d.electric)), ...(d.cca ? { cca: true } : {}), source: d.source || "manual" } : null;
     return out;
   };
   // the keys a bill stands for in the included list
@@ -2013,7 +2026,7 @@
     const chk = RL.checkSplit(b.amount, d.gas, d.electric);
     const hasPdf = (b.attachments || []).some((a) => /\.pdf$/i.test(a.path || a.name || ""));
     const hasAny = (b.attachments || []).length > 0;
-    const status = d.applied && chk.ok ? `<span class="ut-ok" data-testid="ut-split-ok">Split saved with the invoice: Gas ${fmt.format(Number(d.gas))} · Electric ${fmt.format(Number(d.electric))}</span>`
+    const status = d.applied && chk.ok ? `<span class="ut-ok" data-testid="ut-split-ok">Split saved with the invoice: Gas ${fmt.format(Number(RL.amountInput(d.gas)))} · Electric ${fmt.format(Number(RL.amountInput(d.electric)))}</span>`
       : (d.gas !== "" || d.electric !== "") && !chk.ok ? `<span class="ut-bad" data-testid="ut-split-bad">${esc(chk.message)}</span>` : "";
     let choice = "";
     if (info && info.choice) {
@@ -2027,8 +2040,8 @@
     return `<div class="ut-split" data-testid="ut-split">
       <div class="ut-split-title">Split gas and electric <span class="muted">(bill ${fmt.format(b.amount)})</span></div>
       <div class="ut-split-fields">
-        <label class="f">Gas ($)<input inputmode="decimal" data-ut-split="gas" data-id="${esc(b.id)}" value="${esc(d.gas)}" placeholder="0.00"></label>
-        <label class="f">Electric ($)<input inputmode="decimal" data-ut-split="electric" data-id="${esc(b.id)}" value="${esc(d.electric)}" placeholder="bill − gas"></label>
+        <label class="f">Gas ($)<input inputmode="decimal" data-ut-split="gas" data-id="${esc(b.id)}" value="${esc(RL.moneyInputText(d.gas))}" placeholder="0.00"></label>
+        <label class="f">Electric ($)<input inputmode="decimal" data-ut-split="electric" data-id="${esc(b.id)}" value="${esc(RL.moneyInputText(d.electric))}" placeholder="bill − gas"></label>
       </div>
       <div class="ut-split-actions">
         ${hasAny ? `<button type="button" class="btn small secondary" data-action="ut-read-bill" data-id="${esc(b.id)}">${hasPdf ? "Read from attached bill" : "Read from attached receipt"}</button>` : ""}
@@ -2222,7 +2235,7 @@
     if (!bt.lease) return `<p class="muted" data-testid="ut-billto">No lease covers ${esc(RL.monthLabel(u.month))} for this property, so type the tenant above.</p>`;
     if (!bt.linked) return `<p class="muted" data-testid="ut-billto">No renters are linked to this lease, so its tenant text is used. Link renters under More ▸ Leases to add their email, phone and address to the invoice.</p>`;
     return `<div class="ut-billto" data-testid="ut-billto"><div class="lbl">Bill to (from the lease)</div>${bt.bill_to.map((r, i) => `<div class="ut-bt-r" data-testid="ut-billto-renter"><b>${esc(r.name)}</b>${i === 0 && bt.bill_to.length > 1 ? " (primary)" : ""}
-      <div class="muted">${esc([r.email, r.phone].filter(Boolean).join(" · "))}${r.address ? `<br>${esc(r.address).replace(/\n/g, "<br>")}` : ""}</div></div>`).join("")}</div>`;
+      <div class="muted">${esc([r.email, RL.phoneDisplay(r.phone)].filter(Boolean).join(" · "))}${r.address ? `<br>${esc(r.address).replace(/\n/g, "<br>")}` : ""}</div></div>`).join("")}</div>`;
   }
   function utStatusPill(s) { return `<span class="pill-mini ut-${s}">${esc(RL.UTILITY_STATUS_LABEL[s] || s)}</span>`; }
   function utBillRow(b, u) {
@@ -2281,13 +2294,13 @@
         </div>
         <div class="form-grid">
           <label class="f">Tenant<input id="ut-tenant" data-ut="tenant" value="${esc(u.tenant)}" placeholder="From the active lease"></label>
-          <label class="f">Allowance ($)<input id="ut-allowance" data-ut="allowance" inputmode="decimal" value="${esc(u.allowance)}"></label>
+          <label class="f">Allowance ($)<input id="ut-allowance" data-ut="allowance" inputmode="decimal" value="${esc(RL.moneyInputText(u.allowance))}"></label>
           <label class="f">Invoice number<input id="ut-number" value="${esc(number)}" readonly></label>
           <label class="f">Invoice date<input id="ut-invdate" type="date" data-ut="invoiceDate" value="${esc(u.invoiceDate)}"></label>
           <label class="f">Due date<input id="ut-duedate" type="date" data-ut="dueDate" value="${esc(u.dueDate)}"></label>
         </div>
         ${utBillToHTML(u)}
-        <label class="f">From (your name and address)<textarea id="ut-landlord" data-ut-text="landlord" rows="3" placeholder="Your name&#10;Street address&#10;City, ST ZIP">${esc(u.landlord)}</textarea></label>
+        <label class="f">From (your name and address)<textarea id="ut-landlord" data-ut-text="landlord" rows="3" placeholder="Your name&#10;Street address&#10;City, ST ZIP">${esc(RL.formatPhoneLines(u.landlord))}</textarea></label>
         <label class="f">Notes / payment instructions<textarea id="ut-notes" data-ut-text="notes" rows="3" placeholder="e.g. Zelle to you@example.com">${esc(u.notes)}</textarea></label>
         <button class="btn" data-save data-action="ut-generate" data-mode="pdf">${edit ? "Save changes &amp; download PDF" : "Create invoice &amp; download PDF"}</button>
         <button class="btn secondary" data-save data-action="ut-generate" data-mode="zip">Save &amp; download ZIP with receipts</button>
@@ -2299,7 +2312,7 @@
   function utFromDom() {
     const u = S.util;
     if (!u) return;
-    [["ut-tenant", "tenant"], ["ut-allowance", "allowance"]].forEach(([id, k]) => { if ($(id)) u[k] = $(id).value; });
+    [["ut-tenant", "tenant"], ["ut-allowance", "allowance"]].forEach(([id, k]) => { if ($(id)) u[k] = k === "allowance" ? RL.amountInput($(id).value) : $(id).value; });
     if ($("ut-notes")) u.notes = $("ut-notes").value;
     if ($("ut-landlord")) u.landlord = $("ut-landlord").value;
   }
@@ -2907,6 +2920,7 @@
     if (kpi) showKpiHelp(kpi);
   });
   document.addEventListener("focusout", (e) => {
+    phoneBlur(e.target);
     const kpi = kpiHelpTarget(e.target);
     if (kpi) {
       const next = e.relatedTarget;
