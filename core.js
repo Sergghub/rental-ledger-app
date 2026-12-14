@@ -405,7 +405,9 @@
       const rec = { id: String(p.id || newId()), name: strip(p.name), purchaseDate: normalizeDate(p.purchaseDate) || "",
         purchasePrice: parseAmount(p.purchasePrice || 0), landValue: optFloat(p.landValue) };
       PROPERTY_MONEY_FIELDS.forEach((k) => { rec[k] = optFloat(p[k]); });
-      Object.assign(rec, cleanMarket(p), cleanUtilityFields(p), propertyExtras(p));
+      Object.assign(rec, cleanMarket(p), cleanUtilityFields(p));
+      if (cleanAddress(p.address)) rec.address = cleanAddress(p.address);
+      Object.assign(rec, propertyExtras(p));
       props.push(rec);
     }
     let rate = data.taxRatePercent === undefined ? DEFAULT_TAX_RATE : Number(data.taxRatePercent);
@@ -423,7 +425,9 @@
         o.marketValueSource = p.marketValueSource || "";
         o.marketValueHistory = hist.map((h) => ({ date: h.date, amount: h.amount, source: h.source || "" }));
       }
-      Object.assign(o, cleanUtilityFields(p), propertyExtras(p));
+      Object.assign(o, cleanUtilityFields(p));
+      if (cleanAddress(p.address)) o.address = cleanAddress(p.address);
+      Object.assign(o, propertyExtras(p));
       return o;
     });
     return pyDumps({ taxRatePercent: taxRate, properties: clean }, true) + "\n";
@@ -603,7 +607,7 @@
   const utilityCategories = () => { const l = SCHEDULE_E_LINES.find((x) => x[0] === "17"); return l ? l[2] : ["Utilities"]; };   // Schedule E line 17
   const utilityVendorKey = (v) => strip(v).toLowerCase().replace(/\s+/g, " ");
   const PROPERTY_KNOWN = new Set(["id", "name", "purchaseDate", "purchasePrice", "landValue", ...PROPERTY_MONEY_FIELDS, ...MARKET_FIELDS,
-    "utility_billing_enabled", "utility_allowance", "utility_included_types", "utility_vendor_types", "utility_notes"]);
+    "utility_billing_enabled", "utility_allowance", "utility_included_types", "utility_vendor_types", "utility_notes", "address"]);
 
   // Optional per-property utility settings: only the keys present in the file are written back.
   function cleanUtilityFields(p) {
@@ -904,6 +908,8 @@
       paid_date: status === "paid" ? (normalizeDate(r.paid_date) || "") : "", income_id: String(r.income_id || "") };
     const billTo = cleanBillTo(r.bill_to);
     if (billTo.length) out.bill_to = billTo;       // only when renters were linked: older invoices stay byte-identical
+    const pa = cleanAddress(r.property_address);
+    if (pa) out.property_address = pa;             // 2.0.18: snapshot of the property's address, only when there is one
     return out;
   }
   function invoicesFromText(text) {
@@ -974,6 +980,9 @@
       items: chosen,
       included_types: st.includedTypes, allowance, invoice_date: invoiceDate, due_date: dueDate, notes: o.notes,
       landlord: formatPhoneLines(o.landlord !== undefined ? o.landlord : ((data.taxSettings && data.taxSettings.landlord) || "")),
+      // 2.0.18: a new invoice (or one moved to another property) takes the property's current address; editing keeps the snapshot
+      property_address: o.propertyAddress !== undefined ? o.propertyAddress
+        : (old && old.property === o.property ? (old.property_address || "") : propertyAddress(data, o.property)),
       status: old ? old.status : "draft", paid_date: "", income_id: old ? old.income_id : "" });
     const next = { ...data, utilityInvoices: old ? data.utilityInvoices.map((i) => (i.id === old.id ? inv : i)) : [...(data.utilityInvoices || []), inv],
       utilitySplits: cleanSplits(splitMap) };
@@ -1174,7 +1183,8 @@
     else if (addrs.length > 1) bt.filter((r) => strip(r.address)).forEach((r) => billLines.push(`${r.name}: ${strip(r.address).replace(/\s*\n\s*/g, ", ")}`));
     let by = 623;
     wrapText(billLines.join("\n"), 10, false, 500).slice(0, 8).forEach((ln) => { by -= 14; page.push(T(ln, 10, false, L, by)); });
-    by -= 14; page.push(T(`Property: ${inv.property}`, 10, false, L, by));
+    const propAddr = addressLine(inv.property_address);
+    wrapText(`Property: ${inv.property}${propAddr ? `, ${propAddr}` : ""}`, 10, false, 500).slice(0, 3).forEach((ln) => { by -= 14; page.push(T(ln, 10, false, L, by)); });
     by -= 14; page.push(T(`Utilities for ${monthLabel(inv.month)}`, 10, false, L, by));
     let y = by - 28;
     page.push(...header(y));
@@ -2076,6 +2086,14 @@
     return `${RECEIPTS_DIR}/${year}/${id || newId()}__${stem.replace(/ /g, "-")}.${e}`;
   }
 
+  /* 2.0.18: optional street address of a property (multi-line: street, city/state/ZIP). Stored as "address" in
+     properties.json only when non-empty, so older files stay byte-identical. */
+  function cleanAddress(v) {
+    if (typeof v !== "string") return "";
+    return v.replace(/\r\n?/g, "\n").split("\n").map((l) => strip(l)).join("\n").replace(/^\n+|\n+$/g, "").slice(0, 300).replace(/\n+$/, "");
+  }
+  const addressLine = (v) => cleanAddress(v).split("\n").filter(Boolean).join(", ");
+  const propertyAddress = (data, name) => { const p = ((data && data.properties) || []).find((x) => x.name === name); return p ? cleanAddress(p.address) : ""; };
   function cleanProperty(p) {
     const name = strip(p && p.name);
     if (!name) throw new LedgerError("A property needs a name.");
@@ -2087,7 +2105,9 @@
     if (purchasePrice < 0) throw new LedgerError("The purchase price can't be negative.");
     const rec = { id: String(p.id || newId()), name, purchaseDate, purchasePrice, landValue: optFloat(p.landValue) };
     PROPERTY_MONEY_FIELDS.forEach((k) => { rec[k] = optFloat(p[k]); });
-    Object.assign(rec, cleanMarket(p), cleanUtilityFields(p), propertyExtras(p));
+    Object.assign(rec, cleanMarket(p), cleanUtilityFields(p));
+    if (cleanAddress(p.address)) rec.address = cleanAddress(p.address);
+    Object.assign(rec, propertyExtras(p));
     return rec;
   }
 
@@ -3057,7 +3077,7 @@
     UTILITY_INVOICES, UTILITY_INCOME_TYPE, DEFAULT_UTILITY_ALLOWANCE, DEFAULT_INVOICE_DUE_DAYS, UTILITY_TYPES, UTILITY_TYPE_LABEL, DEFAULT_UTILITY_INCLUDED,
     UTILITY_BILL_TYPES, UTILITY_STATUSES, UTILITY_STATUS_LABEL, utilityTypeLabel, utilityTypeParts, utilityCategories, utilitySettings, classifyUtilityBill,
     utilityIncludedByDefault, utilityBills, utilityDefaultIds, utilityTotals, monthLabel, monthName, addDaysISO, propertyInitials, utilityInvoiceNumber,
-    activeLease, utilityTenant, utilityBillTo, RENTERS, moneyText, moneyInputText, amountInput, formatPhone, phoneDisplay, formatPhoneLines, PHONE_HINT, cleanRenter, rentersFromText, rentersText, joinNames, leaseRenters, leaseNames, syncLeaseTenants, LEASE_STATUS_LABEL, LEASE_ENDING_DAYS, leaseStatus, leaseRows, leasesEndingSoon, leasesForRenter, deleteRenter, cleanBillTo, LEASE_COLS_V2016, leaseCols, splitIds, daysBetween, cleanInvoice, invoicesFromText, invoicesText, liveInvoice, generateUtilityInvoice, markInvoiceSent, markInvoicePaid,
+    activeLease, utilityTenant, utilityBillTo, RENTERS, moneyText, moneyInputText, amountInput, cleanAddress, addressLine, propertyAddress, formatPhone, phoneDisplay, formatPhoneLines, PHONE_HINT, cleanRenter, rentersFromText, rentersText, joinNames, leaseRenters, leaseNames, syncLeaseTenants, LEASE_STATUS_LABEL, LEASE_ENDING_DAYS, leaseStatus, leaseRows, leasesEndingSoon, leasesForRenter, deleteRenter, cleanBillTo, LEASE_COLS_V2016, leaseCols, splitIds, daysBetween, cleanInvoice, invoicesFromText, invoicesText, liveInvoice, generateUtilityInvoice, markInvoiceSent, markInvoicePaid,
     unmarkInvoicePaid, voidInvoice, invoiceHasIncome, utilityReminders, invoiceReceiptPaths, invoiceFileName, utilityInvoicePdf, invoiceSubtotalLabel,
     textWidth, utilityVendorKey, cleanUtilityFields,
     SPLIT_PARTS, partKey, isSplittable, cleanSplits, splitsFromText, checkSplit, balanceSplit, parseUtilitySummary, splitFromSummary, fitSplitToBill,

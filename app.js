@@ -3,7 +3,7 @@
 (function () {
   "use strict";
   const RL = window.RL;
-  const APP_VERSION = "2.0.17";
+  const APP_VERSION = "2.0.18";
   const SHELL_VERSION = (document.querySelector('meta[name="rl-version"]') || {}).content || "";
   const CFG_KEY = "rl.cfg", TOKEN_KEY = "rl.token";
   const TESSERACT_URL = "https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js";
@@ -784,7 +784,7 @@
     roll.forEach((r) => r.cells.forEach((c) => { expected += c.expected; paid += c.paid; }));
     return `${filters(true)}
       ${roll.length ? roll.map((r) => `<div class="card">
-        <div class="row"><div style="flex:1"><b>${esc(r.lease.tenants || "Tenant")}</b><div class="muted">${esc(r.lease.property)} · ${fmt.format(r.lease.rent)}/mo · due day ${r.lease.dueDay}</div></div>
+        <div class="row"><div style="flex:1"><b>${esc(r.lease.tenants || "Tenant")}</b><div class="muted">${esc(r.lease.property)}${leaseAddr(r.lease.property)} · ${fmt.format(r.lease.rent)}/mo · due day ${r.lease.dueDay}</div></div>
         <button class="linkbtn" data-action="edit-lease" data-id="${esc(r.lease.id)}">Edit</button></div>
         <div class="rr">${r.cells.map((c, i) => `<button class="m ${c.status}" ${c.status === "none" ? "disabled" : `data-action="rent-cell" data-lease="${esc(r.lease.id)}" data-month="${c.month}"`}>${MONTHS[i]}<small>${STATUS_LABEL[c.status]}</small></button>`).join("")}</div>
       </div>`).join("") : `<div class="card muted">No leases active in ${S.year}. Add one so you can track rent.</div>`}
@@ -926,6 +926,9 @@
       <p class="muted" style="text-align:center">Rental Ledger ${APP_VERSION} · ${S.data ? `${S.data.expenses.length + S.data.income.length} transactions loaded` : ""}</p>`;
   }
 
+  // 2.0.18: the property address an invoice will carry: the snapshot when editing, else the property's current address
+  const utPropAddr = (u, edit) => (edit && edit.property === u.property ? (edit.property_address || "") : RL.propertyAddress(S.data, u.property));
+  const leaseAddr = (name) => { const a = RL.propertyAddress(S.data, name); return a ? `, ${RL.addressLine(a)}` : ""; };
   function propertiesView() {
     const year = S.year;
     const e = RL.propertyEstimates(S.data, year);
@@ -941,7 +944,7 @@
       ${rows.length ? `<div class="${isWide() ? "prop-grid" : ""}">${rows.map((p) => {
         const est = e.rows.find((r) => r.name === p.name) || { depreciation: 0, propertyTax: 0, basis: 0 };
         return `<div class="card">
-          <div class="row"><div style="flex:1"><b>${esc(p.name)}</b><div class="muted">${p.purchaseDate ? "Purchased " + p.purchaseDate : "No purchase date"} · ${p.purchasePrice ? fmt.format(p.purchasePrice) : "no price"}</div></div>
+          <div class="row"><div style="flex:1"><b>${esc(p.name)}</b>${p.address ? `<div class="muted prop-address" data-testid="prop-address-text">${esc(p.address).replace(/\n/g, "<br>")}</div>` : ""}<div class="muted">${p.purchaseDate ? "Purchased " + p.purchaseDate : "No purchase date"} · ${p.purchasePrice ? fmt.format(p.purchasePrice) : "no price"}</div></div>
             <button class="linkbtn" data-action="edit-property" data-id="${esc(p.id)}">Edit</button></div>
           <div class="stmt">
             <div class="r"><span>Depreciable basis${p.landValue === "" || p.landValue == null ? ` (land ${RL.DEFAULT_LAND_PERCENT}%)` : ""}</span><span>${fmt.format(est.basis)}</span></div>
@@ -988,6 +991,7 @@
       title: rec ? "Edit property" : "New property",
       body: () => `<div class="form-grid">
         <label class="f">Property<input id="prop-name" value="${esc(r.name || "")}" placeholder="123 Main St"></label>
+        <label class="f" style="grid-column:1/-1">Street address (optional)<textarea id="prop-address" data-testid="prop-address" rows="2" placeholder="Street&#10;City, ST ZIP">${esc(r.address || "")}</textarea></label>
         <label class="f">Purchase date<input id="prop-date" type="date" value="${esc(r.purchaseDate || "")}"></label>
         <label class="f">Purchase price<input id="prop-price" inputmode="decimal" value="${r.purchasePrice ? esc(RL.moneyInputText(r.purchasePrice)) : ""}"></label>
         <label class="f">Land value (optional)<input id="prop-land" inputmode="decimal" placeholder="Defaults to ${RL.DEFAULT_LAND_PERCENT}% of price" value="${r.landValue === "" || r.landValue == null ? "" : esc(RL.moneyInputText(r.landValue))}"></label>
@@ -1022,7 +1026,7 @@
       const rec = RL.cleanProperty({ ...existing, ...utilityPropFieldsFromForm(existing), id: id || undefined, name, purchaseDate, purchasePrice, landValue: num("prop-land"),
         cashInvested: num("prop-cash"), mortgagePayment: num("prop-mpay"), mortgageBalance: num("prop-mbal"), mortgageRate: num("prop-mrate"),
         marketValue, marketValueDate, marketValueSource: val("prop-mv-source"),
-        marketValueHistory: existing.marketValueHistory || [] });
+        marketValueHistory: existing.marketValueHistory || [], address: $("prop-address") ? $("prop-address").value : (existing.address || "") });
       const data = clone();
       if (id) data.properties = data.properties.map((p) => (p.id === id ? rec : p));
       else data.properties = [...data.properties, rec];
@@ -1551,7 +1555,7 @@
       <button class="btn" data-action="new-lease" data-testid="new-lease">+ Add lease</button>
       ${rows.length ? `<div class="list" style="margin-top:12px" data-testid="lease-list">${rows.map((r) => `<button class="item" data-action="edit-lease" data-id="${esc(r.lease.id)}" data-testid="lease-row">
         <div class="main"><div class="t">${esc(r.names || "Tenant")} <span class="pill-mini ls-${r.status}">${RL.LEASE_STATUS_LABEL[r.status]}</span></div>
-        <div class="s">${esc([r.lease.property, `${niceDate(r.lease.start)} → ${r.lease.end ? niceDate(r.lease.end) : "month-to-month"}`, `${fmt.format(r.lease.rent)}/mo`, r.linked ? "" : "no renters linked"].filter(Boolean).join(" · "))}</div></div><span class="muted">›</span></button>`).join("")}</div>`
+        <div class="s">${esc([r.lease.property + leaseAddr(r.lease.property), `${niceDate(r.lease.start)} → ${r.lease.end ? niceDate(r.lease.end) : "month-to-month"}`, `${fmt.format(r.lease.rent)}/mo`, r.linked ? "" : "no renters linked"].filter(Boolean).join(" · "))}</div></div><span class="muted">›</span></button>`).join("")}</div>`
         : `<p class="center muted">No leases yet. Add one to track rent and fill in invoices.</p>`}`;
   }
   // The lease form keeps a draft so adding/removing renters can re-draw the sheet without losing what was typed.
@@ -2258,7 +2262,7 @@
     if (!list.length) return `<p class="center muted">No utility invoices yet. Build one above.</p>`;
     const months = [...new Set(list.map((i) => i.month))];
     return months.map((m) => `<div class="group">${esc(RL.monthLabel(m))}</div><div class="list">${list.filter((i) => i.month === m).map((i) => `<button class="item ut-inv" data-action="ut-open" data-id="${esc(i.id)}" data-testid="ut-invoice">
-      <div class="main"><div class="t">${esc(i.number)} ${utStatusPill(i.status)}</div><div class="s">${esc([i.property, i.tenant || "no tenant", `due ${niceDate(i.due_date)}`].join(" · "))}</div></div>
+      <div class="main"><div class="t">${esc(i.number)} ${utStatusPill(i.status)}</div><div class="s">${esc([i.property + (i.property_address ? `, ${RL.addressLine(i.property_address)}` : ""), i.tenant || "no tenant", `due ${niceDate(i.due_date)}`].join(" · "))}</div></div>
       <div class="amt">${fmt.format(i.amount_due)}</div></button>`).join("")}</div>`).join("");
   }
   function utilitiesView() {
@@ -2271,6 +2275,7 @@
     const st = RL.utilitySettings(prop);
     const existing = RL.liveInvoice(S.data, u.property, u.month);
     const edit = u.editingId ? S.data.utilityInvoices.find((i) => i.id === u.editingId) : null;
+    const propAddr = utPropAddr(u, edit);
     const number = edit ? edit.number : RL.utilityInvoiceNumber(u.property, u.month, S.data.utilityInvoices || []);
     return `${back()}${utilityBannerHTML(3)}
       <div class="card" data-testid="ut-builder"><h2>${edit ? `Edit invoice ${esc(edit.number)}` : "New utility invoice"}</h2>
@@ -2278,6 +2283,7 @@
           <label class="f">Property<select id="ut-property" data-ut="property">${options(props(), u.property)}</select></label>
           <label class="f">Billing month<input id="ut-month" type="month" data-ut="month" value="${esc(u.month)}"></label>
         </div>
+        ${propAddr ? `<p class="muted" data-testid="ut-prop-address" style="margin:6px 0 0">Property: ${esc(u.property)}, ${esc(RL.addressLine(propAddr)).replace(/\n/g, ", ")}</p>` : ""}
         ${st.enabled ? "" : `<p class="muted">Utility billing is off for this property, so you won't get month-end reminders. Turn it on under Properties → Edit.</p>`}
         ${existing && !edit ? `<p class="banner">An invoice for ${esc(RL.monthLabel(u.month))} already exists (${esc(existing.number)}, ${esc(RL.UTILITY_STATUS_LABEL[existing.status])}). Open it below to edit it; creating another makes a second invoice.</p>` : ""}
         <div class="group">${esc(RL.monthLabel(u.month))} bills (${bills.length})</div>
@@ -2390,6 +2396,7 @@
     if (!inv) return;
     openSheet({ title: inv.number,
       body: () => `<div class="card" data-testid="ut-detail"><div class="row"><b style="flex:1">${esc(inv.property)} · ${esc(RL.monthLabel(inv.month))}</b>${utStatusPill(inv.status)}</div>
+        ${inv.property_address ? `<div class="muted" data-testid="ut-detail-address">Property: ${esc(inv.property)}${esc(", " + RL.addressLine(inv.property_address))}</div>` : ""}
         <div class="muted">${esc(inv.tenant || "No tenant")} · invoice ${esc(niceDate(inv.invoice_date))} · due ${esc(niceDate(inv.due_date))}${inv.status === "paid" ? ` · paid ${esc(niceDate(inv.paid_date))}` : ""}</div>
         ${utGroupsHTML(inv.items)}
         <div class="stmt">
